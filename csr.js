@@ -36,7 +36,29 @@
     colorSwitch: { path: "assets/fonts/colorswitch.wav", volume: 0.35 },
     button: { path: "assets/fonts/button.wav", volume: 0.25 }
   };
-  const endlessModeEnabled = new Map([["classic", true], ["bounce", true], ["hop", true], ["jump", true], ["slime", true]]);
+  const endlessModeEnabled = new Map([
+    ["classic", true], ["bounce", true], ["hop", true], ["jump", true], ["slime", true],
+    ["reverse", true], ["race", true], ["color swap", true], ["control", true],
+    ["zigzag", true], ["slide", true], ["dodge", true], ["break", true],
+    ["color fly", true], ["gravity", true], ["split", true], ["spin", true],
+    ["shoot", true], ["turn", true]
+  ]);
+  const modeInstructions = {
+    reverse: "Tap to jump upward, then fall through the course as you work your way down.",
+    race: "Race against three rivals through an auto-running obstacle course. Tap to jump and slam.",
+    "color swap": "Your color switches at a steady pace. The sides flash the next color three times before each change.",
+    control: "The ball moves upward automatically. Tap to turn the next stationary obstacle by 90 degrees.",
+    zigzag: "Move upward diagonally at 45 degrees. Tap to switch direction and avoid the spinners and wall spikes.",
+    slide: "Move upward continuously. Hold and drag left or right to steer around obstacles.",
+    dodge: "Use LEFT/RIGHT or A/D for small, heavy jumps between the side walls and spinning hazards.",
+    break: "Stay centered, then tap to jump and time your drops through matching colored segments.",
+    "color fly": "Hold to rise as you fly forward through color-matched rings.",
+    gravity: "Tap to reverse gravity and steer the ball through the colored obstacles.",
+    split: "Navigate pairs of split, offset rings and find matching paths through both.",
+    spin: "Pass through rapidly rotating colored obstacles.",
+    shoot: "The ball moves automatically; tap to fire at matching obstacles and clear a path.",
+    turn: "Move upward diagonally; tap to change direction and turn through the course."
+  };
   // Mode-browser catalog: featured first, remaining modes alphabetically.
   const featuredModes = ["classic", "run", "jump", "kite", "galaxy", "invader"];
   const modeBannerColors = {
@@ -59,8 +81,8 @@
     clock: "#F4A62A",
     "color fly": "#23B9CD",
     "color swap": "#8C12FB",
-    compass: "#348CC5",
     control: "#8260C8",
+    compass: "#348CC5",
     dodge: "#E75083",
     "fidget spinner": "#35BDD2",
     "fidget tap": "#F5CA45",
@@ -80,6 +102,8 @@
     ocean: "#168FC4",
     punch: "#EF635B",
     reverse: "#9A68E8",
+    race: "#E75083",
+    split: "#57A6D8",
     rocket: "#E75D68",
     run: "#B51C38",
     shoot: "#F4C842",
@@ -105,10 +129,17 @@
   ]);
   const modeLevelCounts = {
     classic: 122,
+    "color swap": 110,
+    control: 60,
     galaxy: 60,
     invader: 50,
     kite: 72,
+    reverse: 100,
+    race: 45,
     run: 100,
+    slide: 50,
+    dodge: 50,
+    break: 45,
     zigzag: 44
   };
   for (const effect of Object.values(soundEffects)) {
@@ -167,6 +198,20 @@
     slimeShot: null,
     slimeJumpHeight: 0,
     slimeDistance: 0,
+    colorSwapClock: 0,
+    colorSwapWarning: 0,
+    colorSwapNextColor: null,
+    gravityDirection: 1,
+    zigzagDirection: 1,
+    turnAngle: -Math.PI / 2,
+    projectiles: [],
+    shootCooldown: 0,
+    sideHazards: [],
+    breakTrack: null,
+    breakContactCooldown: 0,
+    breakStarted: false,
+    racers: [],
+    breakHits: 0,
     score: 0,
     mode: "classic",
     elapsed: 0,
@@ -175,8 +220,12 @@
     lastTime: 0,
     trailClock: 0
   };
-  const playableModes = new Set(["classic", "bounce", "hop", "jump", "slime", "castle", "run", "kite"]);
-  const runnerModes = new Set(["hop", "run"]);
+  const playableModes = new Set([
+    "classic", "bounce", "hop", "jump", "slime", "castle", "run", "kite",
+    "reverse", "race", "color swap", "control", "zigzag", "slide", "dodge", "break",
+    "color fly", "gravity", "split", "spin", "shoot", "turn"
+  ]);
+  const runnerModes = new Set(["hop", "run", "race"]);
   const player = {
     x: 0,
     y: 0,
@@ -194,6 +243,8 @@
     // Hop mode state.
     hopSlammed: false,
     hopPlatform: null,
+    moveDirection: 0,
+    targetX: null,
     rotation: 0
   };
   const baseStarRadius = 16.5;
@@ -338,7 +389,6 @@
       playRequestedTrack();
     }
   }
-
   function setBackgroundMusicForMode(mode) {
     setBackgroundMusic(musicTracks[mode] ? mode : "menu");
   }
@@ -412,6 +462,8 @@
       ? width * 0.26
       : world.running && world.mode === "castle"
       ? castleLeftWall() + player.radius
+      : world.running && world.mode === "color fly"
+      ? width * 0.42
       : width / 2;
     if (!world.running) player.y = height * 0.72;
     if (world.running && world.mode === "castle" && player.grounded) {
@@ -429,10 +481,12 @@
         ring.x = Math.max(ring.pathMinX, Math.min(ring.pathMaxX, ring.x));
         ring.previousX = ring.x;
       } else {
-        ring.x = width / 2;
+        if (world.mode !== "color fly") ring.x = width / 2;
       }
     }
-    for (const item of [...world.stars, ...world.pickups]) item.x = width / 2;
+    if (world.mode !== "color fly") {
+      for (const item of [...world.stars, ...world.pickups]) item.x = width / 2;
+    }
   }
 
   function setGameplayActive(enabled) {
@@ -577,13 +631,13 @@
       <div class="level-select">
         <p class="eyebrow">${modeTitle} MODE</p>
         <h1>CHOOSE<br><span class="title-accent">A RUN</span></h1>
-        <p class="subtitle">${modeName === "castle"
+        <p class="subtitle">${modeInstructions[modeName] ?? (modeName === "castle"
           ? "Roll across each floor, leap over spikes, and reach the flag at the top."
           : modeName === "kite"
           ? "Hold to catch the lift, glide down on release, and stay above the water."
           : modeName === "jump"
           ? "Leap between small platforms and pass through each spinning ring."
-          : "Level 1 is a basic, easy course. Reach the finish line to complete it."}</p>
+          : "Level 1 is a basic, easy course. Reach the finish line to complete it.")}</p>
         <button class="action-button level-choice" data-start-level>
           <strong>LEVEL 1</strong><small>BASIC · EASY</small>
         </button>
@@ -695,10 +749,14 @@
   }
 
   // Shared gameplay setup and level initialization.
-  function makeRing(y) {
+  function makeRing(y, x = null) {
     const pinwheelWeight = Math.min(4, Math.floor(world.score / 4));
     const classicPatterns = ["ring", "twin", "triangle", "line", "wheel", ...Array(pinwheelWeight + 1).fill("pinwheel")];
-    const pattern = world.mode === "classic"
+    const pattern = world.mode === "split"
+      ? "twin"
+      : world.mode === "spin"
+      ? "wheel"
+      : world.mode === "classic"
       ? world.classicObstacleIndex++ === 0
         ? "ring"
         : classicPatterns[Math.floor(Math.random() * classicPatterns.length)]
@@ -715,7 +773,7 @@
     const ring = {
       x: pattern === "pinwheel"
         ? pinwheelPadding
-        : world.mode === "jump" ? jumpXAt(y) : width / 2,
+        : x ?? (world.mode === "jump" ? jumpXAt(y) : width / 2),
       y,
       radius: pattern === "pinwheel" ? 23 * gameScale() : ringRadius() * (pattern === "triangle" ? 1.45 : 1),
       pattern,
@@ -724,7 +782,9 @@
       colors: sequence,
       twinColors: mirroredTwinColors(sequence),
       angle,
-      spin: spinSpeed,
+      spin: world.mode === "control" || (world.mode === "zigzag" && world.rings.length % 2 === 0)
+        ? 0
+        : world.mode === "spin" ? spinSpeed * 2.4 : spinSpeed,
       pathMinX: pinwheelPadding,
       pathMaxX: width - pinwheelPadding,
       pathDirection: 1,
@@ -735,7 +795,9 @@
       lineSpeed: 110 * gameScale(),
       lineSeed: Math.floor(Math.random() * 0x7fffffff),
       lineColors: [],
-      cornerCut: 0.1
+      cornerCut: 0.1,
+      hitsRemaining: world.mode === "break" ? 2 : 0,
+      broken: false
     };
 
     if (pattern === "pinwheel") {
@@ -789,6 +851,143 @@
         collected: false
       });
     }
+  }
+
+  function makeBreakTrack() {
+    const gapStart = 5;
+    const gapEnd = 6;
+    world.breakTrack = {
+      x: width / 2,
+      y: height * 0.5,
+      radius: Math.min(width * 0.29, height * 0.18),
+      rotation: 0,
+      spin: 0.75,
+      segmentWidth: 0.38,
+      segments: Array.from({ length: 12 }, (_, index) => index)
+        .filter((index) => index !== gapStart && index !== gapEnd)
+        .map((index) => ({
+          angle: index * Math.PI * 2 / 12,
+          color: Math.floor(Math.random() * colors.length),
+          broken: false,
+          respawnAt: null
+        }))
+    };
+  }
+
+  function ensureSideHazards() {
+    const minimumY = world.sideHazards.reduce((minimum, hazard) => Math.min(minimum, hazard.y), Infinity);
+    if (world.sideHazards.length === 0) {
+      for (let index = 0; index < 9; index += 1) {
+        const side = index % 2 === 0 ? "left" : "right";
+        world.sideHazards.push({
+          x: side === "left" ? width * 0.13 : width * 0.87,
+          y: player.y - height * 0.42 - index * height * 0.48,
+          side,
+          radius: 15 * gameScale(),
+          rotation: Math.random() * Math.PI,
+          spin: (side === "left" ? 1 : -1) * (1.2 + Math.random())
+        });
+      }
+      return;
+    }
+    if (minimumY > -height * 0.5) {
+      const side = world.sideHazards.length % 2 === 0 ? "left" : "right";
+      world.sideHazards.push({
+        x: side === "left" ? width * 0.13 : width * 0.87,
+        y: minimumY - height * 0.48,
+        side,
+        radius: 15 * gameScale(),
+        rotation: 0,
+        spin: (side === "left" ? 1 : -1) * 1.8
+      });
+    }
+  }
+
+  function checkBreakTrackContacts(previousY) {
+    const track = world.breakTrack;
+    if (!track || !world.breakStarted || world.breakContactCooldown > 0) return true;
+    const previousRadius = Math.abs(previousY - track.y);
+    const currentRadius = Math.abs(player.y - track.y);
+    const contactRadius = track.radius - player.radius;
+    if (previousRadius >= contactRadius || currentRadius < contactRadius) return true;
+
+    const angle = player.y < track.y ? -Math.PI / 2 : Math.PI / 2;
+    const segment = track.segments.find((candidate) => {
+      if (candidate.broken) return false;
+      const segmentAngle = candidate.angle + track.rotation;
+      const difference = Math.atan2(Math.sin(segmentAngle - angle), Math.cos(segmentAngle - angle));
+      return Math.abs(difference) <= track.segmentWidth / 2;
+    });
+    if (segment && segment.color !== player.color) {
+      showGameOver();
+      return false;
+    }
+
+    const reboundSpeed = Math.max(220 * gameScale(), Math.abs(player.velocity) * 0.55);
+    player.velocity = player.y < track.y ? reboundSpeed : -reboundSpeed;
+    world.breakContactCooldown = 0.22;
+    if (!segment) return true;
+
+    segment.broken = true;
+    segment.respawnAt = track.rotation + Math.PI * 2;
+    player.color = chooseDifferentColor(player.color);
+    world.breakHits += 1;
+    playSoundEffect("colorSwitch");
+    return true;
+  }
+
+  function drawBreakTrack() {
+    const track = world.breakTrack;
+    if (!track) return;
+    const scale = gameScale();
+    const gapCenter = (5.5 * Math.PI * 2 / 12) + track.rotation;
+    context.save();
+    context.beginPath();
+    context.arc(track.x, track.y, track.radius, gapCenter + 0.48, gapCenter + Math.PI * 2 - 0.48);
+    context.strokeStyle = "rgba(255,255,255,.18)";
+    context.lineWidth = 2 * scale;
+    context.setLineDash([3 * scale, 6 * scale]);
+    context.stroke();
+    context.setLineDash([]);
+    context.lineCap = "round";
+    context.lineWidth = 9 * scale;
+    for (const segment of track.segments) {
+      if (segment.broken) continue;
+      const angle = segment.angle + track.rotation;
+      context.beginPath();
+      context.arc(track.x, track.y, track.radius,
+        angle - track.segmentWidth / 2, angle + track.segmentWidth / 2);
+      context.strokeStyle = colors[segment.color];
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawModeWalls() {
+    if (world.mode !== "zigzag" && world.mode !== "dodge") return;
+    const wallWidth = 12 * gameScale();
+    context.fillStyle = "rgba(255,255,255,.16)";
+    context.fillRect(0, 0, wallWidth, height);
+    context.fillRect(width - wallWidth, 0, wallWidth, height);
+    for (const hazard of world.sideHazards) {
+      drawPinwheel(hazard.x, hazard.y, hazard.radius, hazard.rotation,
+        ["#FF0080", "#FFE80F", "#32E2F1", "#8C12FB"]);
+    }
+  }
+
+  function drawColorSwapWarning() {
+    if (world.mode !== "color swap" || world.colorSwapWarning <= 0 || world.colorSwapNextColor === null) return;
+    const elapsed = 3 - world.colorSwapWarning;
+    if (elapsed % 1 >= 0.24) return;
+    const edgeWidth = 18 * gameScale();
+    context.save();
+    context.fillStyle = colors[world.colorSwapNextColor];
+    context.shadowColor = colors[world.colorSwapNextColor];
+    context.shadowBlur = 18 * gameScale();
+    context.globalAlpha = 0.9;
+    context.fillRect(0, 0, edgeWidth, height);
+    context.fillRect(width - edgeWidth, 0, edgeWidth, height);
+    context.restore();
   }
 
   function makeColorSequence(length) {
@@ -854,6 +1053,27 @@
     world.paused = false;
     world.lastTime = performance.now();
     world.castle = { floorIndex: 0, completing: false, flagLowerProgress: 0, cameraOffset: 0 };
+    world.colorSwapClock = 0;
+    world.colorSwapWarning = 0;
+    world.colorSwapNextColor = null;
+    world.gravityDirection = -1;
+    world.zigzagDirection = 1;
+    world.turnAngle = -Math.PI / 2;
+    world.projectiles = [];
+    world.shootCooldown = 0;
+    world.sideHazards = [];
+    world.breakTrack = null;
+    world.breakContactCooldown = 0;
+    world.breakStarted = false;
+    world.racers = mode === "race"
+      ? [0, 1, 2].map((index) => ({
+        y: height * (0.25 + index * 0.12),
+        progress: Math.random() * 0.25,
+        speed: 0.72 + Math.random() * 0.2,
+        color: (player.color + index + 1) % colors.length
+      }))
+      : [];
+    world.breakHits = 0;
     world.kite = {
       waterY: height * 0.88,
       liftHeld: false,
@@ -862,19 +1082,27 @@
         y: height * (0.12 + Math.random() * 0.55),
         size: (18 + Math.random() * 28) * gameScale()
       })),
-      nextStarX: width * 1.1
+      nextStarX: width * 1.1,
+      nextRingX: width * 1.05,
+      lastScroll: 0
     };
     player.x = mode === "castle" ? castleLeftWall() + player.radius : width / 2;
     world.bounceFloorY = height * 0.78;
     world.bounceDirection = 1;
-    player.y = mode === "castle"
+    player.y = mode === "reverse"
+      ? height * 0.32
+      : mode === "break"
+      ? height / 2
+      : mode === "castle"
       ? castleFloorY(0) - player.radius
       : mode === "bounce"
       ? world.bounceFloorY - player.radius
       : height * 0.72;
     player.velocity = 0;
     player.velocityX = 0;
-    player.grounded = mode === "bounce" || mode === "castle" || mode === "jump";
+    player.grounded = mode === "bounce" || mode === "castle" || mode === "jump"
+      || ["color swap", "zigzag", "slide", "dodge", "break"].includes(mode);
+    if (mode === "reverse" || mode === "break" || mode === "zigzag") player.grounded = false;
     player.wallSide = null;
     player.wallHangRemaining = 0;
     player.wallSlipSpeed = 0;
@@ -885,7 +1113,8 @@
     world.bounceNextHazardY = mode === "bounce"
       ? world.bounceFloorY - (levelMode ? 680 : 520) * gameScale()
       : 0;
-    if (mode === "classic" || mode === "jump") {
+    if (mode === "classic" || mode === "jump"
+      || ["color swap", "slide", "dodge"].includes(mode)) {
       world.spawnPlatform = {
         x: player.x,
         y: player.y + player.radius,
@@ -913,17 +1142,21 @@
     player.hopSlammed = false;
     player.hopPlatform = null;
     player.rotation = 0;
+    player.moveDirection = 0;
+    player.targetX = null;
     if (runnerModes.has(mode)) {
       player.x = width * 0.26;
       player.y = world.hopGroundY - player.radius;
       player.grounded = true;
     }
-    if (mode === "kite") {
+    if (mode === "control" || mode === "slide" || mode === "shoot") player.y = height * 0.52;
+    if (mode === "zigzag") player.x = width * 0.28;
+    if (mode === "kite" || mode === "color fly") {
       player.x = width * 0.28;
       player.y = height * 0.4;
       player.velocity = 0;
       player.velocityX = kiteWindSpeed * gameScale();
-      ensureKiteCourse();
+      if (mode === "kite") ensureKiteCourse();
     }
     if (mode === "slime") {
       world.bounceFloorY = height * 0.82;
@@ -934,39 +1167,83 @@
       world.slimeAimY = height * 0.53;
       ensureSlimeCourse();
     }
+    if (mode === "break") {
+      makeBreakTrack();
+      player.y = world.breakTrack.y;
+      player.grounded = true;
+    }
+    if (mode === "zigzag" || mode === "dodge") ensureSideHazards();
     if (levelMode && mode !== "castle") {
       const verticalDistance = height * (mode === "slime" ? 3.6 : mode === "bounce" ? 3.8 : 4.4);
-      world.finishLine = mode === "kite"
+      world.finishLine = mode === "kite" || mode === "color fly"
         ? { orientation: "vertical", x: player.x + width * 8, y: null, thickness: 28 * gameScale() }
         : runnerModes.has(mode)
         ? { orientation: "vertical", x: player.x + width * 6, y: null, thickness: 28 * gameScale() }
-        : { orientation: "horizontal", x: null, y: height * 0.43 - verticalDistance, thickness: 28 * gameScale() };
+        : { orientation: "horizontal", x: null, y: mode === "reverse"
+          ? player.y + height * 4
+          : mode === "control" || mode === "slide" || mode === "shoot"
+          ? player.y - height * 5
+          : height * 0.43 - verticalDistance, thickness: 28 * gameScale() };
     }
+    if (mode === "break") world.finishLine = null;
     player.color = Math.floor(Math.random() * colors.length);
-    if (mode === "classic") {
-      for (let i = 0; i < 4; i += 1) makeRing(player.y - width * 0.5 - i * ringSpacing());
-      const firstRing = world.rings[0];
-      firstRing.shape = "circle";
-      firstRing.sides = 4;
-      firstRing.colors = makeColorSequence(4);
-      firstRing.angle = Math.PI / 4;
-      player.color = firstRing.colors[0];
-      world.pickups[0].collected = true;
+    if (mode === "race") {
+      world.racers.forEach((racer, index) => {
+        racer.color = (player.color + index + 1) % colors.length;
+      });
+    }
+    if (mode === "classic" || mode === "control" || mode === "slide" || mode === "shoot"
+      || mode === "gravity" || mode === "split" || mode === "spin" || mode === "turn") {
+      for (let i = 0; i < 4; i += 1) {
+        makeRing(player.y - ringSpacing() * (i + 1));
+      }
+      if (mode === "classic" || mode === "gravity" || mode === "split" || mode === "spin" || mode === "turn") {
+        const firstRing = world.rings[0];
+        if (mode === "classic") {
+          firstRing.shape = "circle";
+          firstRing.sides = 4;
+          firstRing.colors = makeColorSequence(4);
+          firstRing.angle = Math.PI / 4;
+        }
+        player.color = firstRing.colors[0];
+        if (world.pickups[0]) world.pickups[0].collected = true;
+      } else {
+        player.color = world.rings[0].colors[0];
+        if (world.pickups[0]) world.pickups[0].collected = true;
+      }
     } else if (mode === "jump") {
       ensureJumpCourse();
       for (let i = 1; i <= 4; i += 1) {
         makeRing(world.spawnPlatform.y - i * ringSpacing());
       }
+    } else if (["color swap", "zigzag", "dodge"].includes(mode)) {
+      for (let i = 0; i < 4; i += 1) makeRing(player.y - width * 0.5 - i * ringSpacing());
+      const firstRing = world.rings[0];
+      firstRing.colors = makeColorSequence(firstRing.sides);
+      player.color = firstRing.colors[0];
+      if (world.pickups[0]) world.pickups[0].collected = true;
+    } else if (mode === "reverse") {
+      for (let i = 0; i < 4; i += 1) makeRing(player.y + ringSpacing() * (i + 1));
+      player.color = world.rings[0].colors[0];
+    } else if (mode === "break") {
+      const bottomSegment = world.breakTrack.segments.find((segment) => segment.angle === Math.PI / 2);
+      if (bottomSegment) bottomSegment.color = player.color;
+    } else if (mode === "color fly") {
+      ensureColorFlyCourse();
+      if (world.rings[0]) player.color = world.rings[0].colors[0];
     }
     scoreElement.textContent = "0";
-    controls.setAttribute("aria-label", mode === "kite" ? "Kite flight controls" : mode === "slime" ? "Slime aiming controls" : mode === "bounce" ? "Bounce controls" : mode === "hop" ? "Hop controls" : mode === "run" ? "Run controls" : mode === "castle" ? "Castle controls" : "Jump controls");
+    controls.setAttribute("aria-label", mode === "kite" || mode === "color fly" ? "Flight controls" : mode === "shoot" ? "Shooting controls" : mode === "slime" ? "Slime aiming controls" : mode === "bounce" ? "Bounce controls" : mode === "hop" ? "Hop controls" : mode === "run" || mode === "race" ? "Run controls" : mode === "castle" ? "Castle controls" : "Jump controls");
     controls.classList.toggle("castle-controls", mode === "castle");
     const jumpButton = document.getElementById("jump-button");
-    jumpButton.textContent = mode === "kite" ? "HOLD TO RISE" : mode === "slime" ? "AIM & LEAP" : mode === "hop" ? "TAP TO JUMP / SLAM" : mode === "run" || mode === "bounce" || mode === "castle" || mode === "jump" ? "TAP TO JUMP" : "TAP TO BOUNCE";
-    jumpButton.setAttribute("aria-label", mode === "kite" ? "Hold to rise" : "Jump");
-    controls.querySelector(".hint").textContent = mode === "slime"
+    jumpButton.textContent = mode === "slide" ? "DRAG TO STEER" : mode === "control" ? "ROTATE NEXT RING" : mode === "kite" || mode === "color fly" ? "HOLD TO RISE" : mode === "shoot" ? "FIRE" : mode === "gravity" ? "REVERSE GRAVITY" : mode === "turn" ? "TURN" : mode === "slime" ? "AIM & LEAP" : mode === "hop" ? "TAP TO JUMP / SLAM" : mode === "run" || mode === "race" || mode === "bounce" || mode === "castle" || mode === "jump" || mode === "reverse" || mode === "zigzag" || mode === "dodge" || mode === "break" || mode === "split" || mode === "spin" ? "TAP TO JUMP" : "TAP TO BOUNCE";
+    jumpButton.setAttribute("aria-label", mode === "control"
+      ? "Rotate next ring"
+      : mode === "kite" || mode === "color fly" ? "Hold to rise" : mode === "shoot" ? "Fire"
+      : mode === "gravity" ? "Reverse gravity" : mode === "turn" ? "Change direction" : "Jump");
+    controls.querySelector(".hint").textContent = modeInstructions[mode] ?? (mode === "slime"
       ? "Aim and launch · Space to shoot"
-      : mode === "kite"
+      : mode === "kite" || mode === "color fly"
       ? "Hold to climb · release to glide · wind pushes right"
       : mode === "run"
       ? "Auto-run · short jumps over mixed hazards"
@@ -978,7 +1255,7 @@
       ? "Leap wall to wall · hold, then slide · chain jumps"
       : mode === "castle"
       ? "Roll across each floor · tap to leap over spikes"
-      : "Tap, click, or press SPACE";
+      : "Tap, click, or press SPACE");
     if (runnerModes.has(mode)) {
       world.stars = [];
       ensureHopCourse();
@@ -1007,6 +1284,26 @@
   function jump() {
     if (!world.running) return;
     unlockSoundEffects();
+    if (world.mode === "control") {
+      const nextRing = world.rings
+        .filter((ring) => ring.y < player.y && ring.pattern !== "pinwheel")
+        .sort((a, b) => b.y - a.y)[0];
+      if (nextRing) {
+        const rotationSteps = [Math.PI / 2, Math.PI, -Math.PI / 2];
+        nextRing.angle += rotationSteps[nextRing.controlRotationIndex ?? 0];
+        nextRing.controlRotationIndex = ((nextRing.controlRotationIndex ?? 0) + 1) % rotationSteps.length;
+        playSoundEffect("colorSwitch");
+      }
+      return;
+    }
+    if (world.mode === "zigzag") {
+      world.zigzagDirection *= -1;
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "slide") {
+      return;
+    }
     if (world.mode === "jump") {
       if (!player.grounded) return;
       const target = world.jumpPlatforms
@@ -1026,8 +1323,51 @@
       playSound(jumpSound, "jump.wav");
       return;
     }
-    if (world.mode === "kite") {
+    if (world.mode === "kite" || world.mode === "color fly") {
       world.kite.liftHeld = true;
+      return;
+    }
+    if (world.mode === "gravity") {
+      world.gravityDirection *= -1;
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "turn") {
+      world.turnAngle += Math.PI / 4;
+      if (world.turnAngle >= Math.PI * 1.5) world.turnAngle = -Math.PI / 2;
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "shoot") {
+      if (world.shootCooldown > 0) return;
+      world.projectiles.push({
+        x: player.x,
+        y: player.y - player.radius,
+        color: player.color,
+        radius: 5 * gameScale(),
+        speed: 560 * gameScale()
+      });
+      world.shootCooldown = 0.3;
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "reverse") {
+      player.velocity = jumpVelocity * gameScale();
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "break") {
+      if (player.velocity < 0) return;
+      world.breakStarted = true;
+      player.velocity = -560 * gameScale();
+      player.grounded = false;
+      playSound(jumpSound, "jump.wav");
+      return;
+    }
+    if (world.mode === "dodge") {
+      player.velocity = -255 * gameScale();
+      player.grounded = false;
+      playSound(jumpSound, "jump.wav");
       return;
     }
     if (world.mode === "castle") {
@@ -1107,7 +1447,21 @@
       return;
     }
     if (world.paused) return;
-    if (world.running && world.mode === "kite"
+    if (world.running && ["slide", "dodge"].includes(world.mode)) {
+      if (["ArrowLeft", "KeyA"].includes(event.code)) {
+        event.preventDefault();
+        player.moveDirection = -1;
+        player.targetX = null;
+        return;
+      }
+      if (["ArrowRight", "KeyD"].includes(event.code)) {
+        event.preventDefault();
+        player.moveDirection = 1;
+        player.targetX = null;
+        return;
+      }
+    }
+    if (world.running && (world.mode === "kite" || world.mode === "color fly")
       && (event.code === "Space" || event.code === "ArrowUp" || event.code === "KeyW")) {
       event.preventDefault();
       world.kite.liftHeld = true;
@@ -1154,6 +1508,14 @@
         pulse: Math.random() * Math.PI * 2
       });
       world.kite.nextStarX += width * (0.72 + Math.random() * 0.2);
+    }
+  }
+
+  function ensureColorFlyCourse() {
+    const finishX = world.finishLine?.orientation === "vertical" ? world.finishLine.x : Infinity;
+    while (world.kite.nextRingX < width * 2 && world.kite.nextRingX < finishX - width * 0.3) {
+      makeRing(height * (0.32 + Math.random() * 0.32), world.kite.nextRingX);
+      world.kite.nextRingX += width * (0.8 + Math.random() * 0.18);
     }
   }
 
@@ -1221,11 +1583,18 @@
 
     const cameraX = width * 0.42;
     const scroll = Math.max(0, player.x - cameraX);
+    kite.lastScroll = scroll;
     if (scroll > 0) {
       player.x = cameraX;
       if (world.finishLine?.orientation === "vertical") world.finishLine.x -= scroll;
       for (const star of world.stars) star.x -= scroll;
       for (const echo of world.trail) echo.x -= scroll;
+      if (world.mode === "color fly") {
+        for (const ring of world.rings) ring.x -= scroll;
+        for (const pickup of world.pickups) pickup.x -= scroll;
+        for (const popup of world.scorePopups) popup.x -= scroll;
+        kite.nextRingX -= scroll;
+      }
       kite.nextStarX -= scroll;
     }
     for (const cloud of kite.clouds) {
@@ -1237,6 +1606,11 @@
     }
     world.stars = world.stars.filter((star) => !star.collected && star.x > -starRadius());
     ensureKiteCourse();
+    if (world.mode === "color fly") {
+      world.rings = world.rings.filter((ring) => ring.x > -ring.radius - 30);
+      world.pickups = world.pickups.filter((pickup) => !pickup.collected && pickup.x > -pickupRadius());
+      ensureColorFlyCourse();
+    }
 
     if (player.y + player.radius >= kite.waterY) {
       showGameOver();
@@ -1872,7 +2246,55 @@
     return [sequence[1], sequence[0], sequence[3], sequence[2]];
   }
 
+  function drawSegmentedCircle(x, y, radius, ring, rotation, thickness, colorSequence = ring.colors) {
+    const segmentAngle = Math.PI * 2 / colorSequence.length;
+    context.save();
+    context.lineWidth = thickness;
+    context.lineCap = "butt";
+    for (let i = 0; i < colorSequence.length; i += 1) {
+      context.beginPath();
+      context.strokeStyle = colors[colorSequence[i]];
+      context.arc(
+        x,
+        y,
+        radius,
+        rotation + i * segmentAngle - 0.006,
+        rotation + (i + 1) * segmentAngle + 0.006
+      );
+      context.stroke();
+    }
+    context.restore();
+  }
+
+  function drawSegmentedLine(ring) {
+    const segmentWidth = width / ring.colors.length;
+    const left = ring.x - width / 2;
+    const right = left + width;
+    const segmentTravel = ring.linePhase + world.elapsed * ring.lineSpeed;
+    let segment = Math.floor(segmentTravel / segmentWidth);
+    let x = left;
+    let boundary = left + (segment + 1) * segmentWidth - segmentTravel;
+    const overlap = Math.min(0.75 * gameScale(), segmentWidth * 0.02);
+
+    context.save();
+    context.lineWidth = ring.thickness;
+    context.lineCap = "butt";
+    while (x < right) {
+      const nextX = Math.min(right, boundary);
+      context.beginPath();
+      context.strokeStyle = colors[lineColorAt(ring, segment)];
+      context.moveTo(x - overlap, ring.y);
+      context.lineTo(nextX + overlap, ring.y);
+      context.stroke();
+      x = nextX;
+      segment += 1;
+      boundary += segmentWidth;
+    }
+    context.restore();
+  }
+
   function drawRing(ring) {
+    if (ring.broken) return;
     if (ring.pattern === "pinwheel") {
       if (ring.pathRowLead) {
         context.save();
@@ -2108,6 +2530,32 @@
     drawBallSprite(player.x, player.y, player.color, player.radius, player.rotation);
   }
 
+  function drawProjectiles() {
+    for (const projectile of world.projectiles) {
+      context.fillStyle = colors[projectile.color];
+      context.beginPath();
+      context.arc(projectile.x, projectile.y, projectile.radius, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  function drawRaceRivals() {
+    if (world.mode !== "race") return;
+    const scale = gameScale();
+    const startX = width * 0.55;
+    const barWidth = width * 0.34;
+    world.racers.forEach((racer, index) => {
+      const y = (17 + index * 6) * scale;
+      context.globalAlpha = 0.85;
+      context.fillStyle = "rgba(255,255,255,.2)";
+      context.fillRect(startX, y, barWidth, 3 * scale);
+      context.fillStyle = colors[racer.color];
+      context.fillRect(startX, y, barWidth * racer.progress, 3 * scale);
+      drawBallSprite(startX + barWidth * racer.progress, y + 1.5 * scale, racer.color, 4 * scale, 0);
+    });
+    context.globalAlpha = 1;
+  }
+
   function drawBallSprite(x, y, color, radius, rotation) {
     context.fillStyle = colors[color];
     context.beginPath();
@@ -2290,6 +2738,7 @@
 
   function checkRingContacts(previousX, previousY) {
     for (const ring of world.rings) {
+      if (ring.broken) continue;
       if (ring.pattern === "pinwheel") {
         const distance = distanceToSegment(
           0,
@@ -2329,6 +2778,25 @@
     return true;
   }
 
+  function updateProjectiles(delta) {
+    for (const projectile of world.projectiles) {
+      const previousY = projectile.y;
+      projectile.y -= projectile.speed * delta;
+      for (const ring of world.rings) {
+        if (ring.broken || ring.pattern === "pinwheel") continue;
+        const previousSurface = ringSurfaceAt(ring, projectile.x, previousY);
+        const currentSurface = ringSurfaceAt(ring, projectile.x, projectile.y);
+        const crossedSurface = previousSurface.distance * currentSurface.distance <= 0;
+        const touchingSurface = Math.abs(currentSurface.distance) <= projectile.radius + ring.thickness / 2;
+        if (!crossedSurface && !touchingSurface) continue;
+        if (currentSurface.color === projectile.color) ring.broken = true;
+        projectile.hit = true;
+        break;
+      }
+    }
+    world.projectiles = world.projectiles.filter((projectile) => !projectile.hit && projectile.y > -projectile.radius);
+  }
+
   function updateCollectibles() {
     for (const star of world.stars) {
       if (star.collected) continue;
@@ -2356,7 +2824,19 @@
   }
 
   function keepWorldInView() {
+    if (world.mode === "break") return;
     const followLine = height / 2;
+    if (world.mode === "reverse") {
+      if (player.y <= followLine) return;
+      const shift = player.y - followLine;
+      player.y = followLine;
+      for (const item of [...world.rings, ...world.stars, ...world.scorePopups, ...world.pickups, ...world.trail]) {
+        item.y -= shift;
+      }
+      if (world.finishLine?.orientation === "horizontal") world.finishLine.y -= shift;
+      if (world.spawnPlatform?.active) world.spawnPlatform.y -= shift;
+      return;
+    }
     if (player.y >= followLine) return;
     const shift = followLine - player.y;
     player.y = followLine;
@@ -2391,6 +2871,9 @@
       world.slimeBlades = world.slimeBlades.filter((blade) => blade.y < height + blade.size);
       world.slimeSaws = world.slimeSaws.filter((saw) => saw.y < height + saw.radius);
       world.slimeDistance += shift;
+    }
+    if (world.mode === "zigzag" || world.mode === "dodge") {
+      for (const hazard of world.sideHazards) hazard.y += shift;
     }
     if (world.mode === "kite") {
       world.kite.waterY += shift;
@@ -2487,21 +2970,70 @@
   // Shared game loop and per-mode updates.
   function update(delta) {
     world.elapsed += delta;
+    if (world.mode === "color swap") {
+      if (world.colorSwapWarning > 0) {
+        world.colorSwapWarning = Math.max(0, world.colorSwapWarning - delta);
+        if (world.colorSwapWarning === 0) {
+          player.color = world.colorSwapNextColor;
+          world.colorSwapNextColor = null;
+          playSoundEffect("colorSwitch");
+        }
+      } else {
+        world.colorSwapClock += delta;
+        if (world.colorSwapClock >= 7) {
+          world.colorSwapClock = 0;
+          world.colorSwapWarning = 3;
+          world.colorSwapNextColor = chooseDifferentColor(player.color);
+        }
+      }
+    }
     for (const popup of world.scorePopups) {
       popup.age += delta;
       popup.y -= 24 * gameScale() * delta;
     }
     world.scorePopups = world.scorePopups.filter((popup) => popup.age < 0.75);
-    const previousX = player.x;
+    let previousX = player.x;
     const previousY = player.y;
-    if (world.mode === "kite") {
+    world.shootCooldown = Math.max(0, world.shootCooldown - delta);
+    if (world.mode === "control" || world.mode === "slide" || world.mode === "shoot") {
+      const travel = (world.mode === "slide" ? 140 : 75) * gameScale() * delta;
+      player.y = height * 0.52;
+      for (const item of [...world.rings, ...world.stars, ...world.pickups, ...world.scorePopups, ...world.trail]) {
+        item.y += travel;
+      }
+      if (world.finishLine?.orientation === "horizontal") world.finishLine.y += travel;
+      if (world.mode === "slide") {
+        const speed = 230 * gameScale();
+        if (player.targetX !== null) {
+          const distance = player.targetX - player.x;
+          player.x += Math.sign(distance) * Math.min(Math.abs(distance), speed * delta);
+        } else {
+          player.x += player.moveDirection * speed * delta;
+        }
+        player.x = Math.max(player.radius, Math.min(width - player.radius, player.x));
+      }
+    } else if (world.mode === "break") {
+      world.breakContactCooldown = Math.max(0, world.breakContactCooldown - delta);
+      world.breakTrack.rotation += world.breakTrack.spin * delta;
+      for (const segment of world.breakTrack.segments) {
+        if (segment.broken && world.breakTrack.rotation >= segment.respawnAt) {
+          segment.broken = false;
+          segment.color = Math.floor(Math.random() * colors.length);
+          segment.respawnAt = null;
+        }
+      }
+    } else if (world.mode === "kite" || world.mode === "color fly") {
       if (!updateKite(delta)) return false;
+      if (world.mode === "color fly") previousX -= world.kite.lastScroll;
     } else if (world.mode === "castle") {
       if (!updateCastle(delta)) return false;
     } else if (runnerModes.has(world.mode)) {
       const difficulty = hopDifficulty();
       const travel = hopSpeed * (1 + difficulty * 0.35) * gameScale() * delta;
       world.hopDistance += travel;
+      for (const racer of world.racers) {
+        racer.progress = Math.min(1, racer.progress + delta * racer.speed * 0.045);
+      }
       if (world.finishLine?.orientation === "vertical") world.finishLine.x -= travel;
       player.rotation += travel / Math.max(1, player.radius);
       for (const obstacle of world.hopObstacles) obstacle.x -= travel;
@@ -2675,15 +3207,60 @@
       }
       ensureSlimeCourse();
     }
+    if (world.mode === "zigzag") {
+      const speed = 220 * gameScale() * Math.SQRT1_2;
+      player.x += world.zigzagDirection * speed * delta;
+      player.y -= speed * delta;
+      const edge = 22 * gameScale() + player.radius;
+      if (player.x <= edge || player.x >= width - edge) {
+        showGameOver();
+        return false;
+      }
+    } else if (world.mode === "dodge") {
+      const speed = 280 * gameScale();
+      if (player.targetX !== null) {
+        const distance = player.targetX - player.x;
+        player.x += Math.sign(distance) * Math.min(Math.abs(distance), speed * 1.5 * delta);
+      } else {
+        player.x += player.moveDirection * speed * delta;
+      }
+      player.x = Math.max(player.radius, Math.min(width - player.radius, player.x));
+    } else if (world.mode === "turn") {
+      const speed = 230 * gameScale();
+      player.x += Math.cos(world.turnAngle) * speed * delta;
+      player.y += Math.sin(world.turnAngle) * speed * delta;
+      if (player.x < player.radius || player.x > width - player.radius) {
+        showGameOver();
+        return false;
+      }
+    }
     const hangingOnBounceWall = world.mode === "bounce"
       && player.wallSide !== null
       && player.wallHangRemaining > 0;
     if (!runnerModes.has(world.mode) && world.mode !== "slime" && world.mode !== "castle"
-      && world.mode !== "kite" && !hangingOnBounceWall && !(world.mode === "bounce" && player.wallSide !== null)
+      && world.mode !== "kite" && world.mode !== "control" && world.mode !== "slide" && world.mode !== "zigzag"
+      && world.mode !== "color fly" && world.mode !== "shoot" && world.mode !== "turn"
+      && !(world.mode === "break" && player.grounded)
+      && !hangingOnBounceWall && !(world.mode === "bounce" && player.wallSide !== null)
       && !(world.mode === "jump" && player.grounded)) {
-      player.velocity += (world.mode === "bounce" ? bounceGravity : gravity) * gameScale() * delta;
+      const currentGravity = world.mode === "gravity" ? gravity * world.gravityDirection
+        : world.mode === "dodge" ? 1500
+        : world.mode === "bounce" || world.mode === "break" ? bounceGravity : gravity;
+      player.velocity += currentGravity * gameScale() * delta;
       player.y += player.velocity * delta;
       if (world.mode === "jump" && !player.grounded) player.x += player.velocityX * delta;
+    }
+    if (world.mode === "break") {
+      player.x = world.breakTrack.x;
+    }
+    if (world.mode === "dodge" && player.velocity >= 0
+      && previousY + player.radius <= world.spawnPlatform?.y
+      && player.y + player.radius >= world.spawnPlatform?.y
+      && world.spawnPlatform?.active
+      && Math.abs(player.x - world.spawnPlatform.x) <= world.spawnPlatform.width / 2 + player.radius) {
+      player.y = world.spawnPlatform.y - player.radius;
+      player.velocity = 0;
+      player.grounded = true;
     }
     if (world.mode === "jump") {
       for (const hazard of world.jumpHazards) {
@@ -2710,6 +3287,20 @@
           }
         }
       }
+    }
+    if (world.mode === "break") {
+      if (!checkBreakTrackContacts(previousY)) return false;
+    }
+    if (world.mode === "zigzag" || world.mode === "dodge") {
+      for (const hazard of world.sideHazards) {
+        hazard.rotation += hazard.spin * delta;
+        if (Math.hypot(player.x - hazard.x, player.y - hazard.y) < player.radius + hazard.radius * 0.78) {
+          showGameOver();
+          return false;
+        }
+      }
+      world.sideHazards = world.sideHazards.filter((hazard) => hazard.y < height + hazard.radius + 20);
+      ensureSideHazards();
     }
     if (world.mode === "bounce") {
       const landedOnBounceFloor = world.bounceFloorY <= height
@@ -2750,6 +3341,9 @@
       }
       ring.angle += ring.spin * delta;
     }
+    if (world.mode === "shoot") {
+      updateProjectiles(delta);
+    }
     for (const star of world.stars) {
       star.rotation += delta * 0.45;
       star.pulse += delta * 3;
@@ -2772,15 +3366,30 @@
       ensureJumpCourse();
     }
 
-    const topRing = world.rings.reduce((top, ring) => Math.min(top, ring.y), Infinity);
-    const nextRingY = topRing - ringSpacing();
-    if (topRing > -ringSpacing()
-      && (!world.finishLine || nextRingY > world.finishLine.y + ringRadius())) {
-      makeRing(nextRingY);
+    if (world.rings.length > 0) {
+      if (world.mode === "reverse") {
+        const bottomRing = world.rings.reduce((bottom, ring) => Math.max(bottom, ring.y), -Infinity);
+        const nextRingY = bottomRing + ringSpacing();
+        if (bottomRing < height * 2
+          && (!world.finishLine || nextRingY < world.finishLine.y - ringRadius())) {
+          makeRing(nextRingY);
+        }
+      } else {
+        const topRing = world.rings.reduce((top, ring) => Math.min(top, ring.y), Infinity);
+        const nextRingY = topRing - ringSpacing();
+        if (topRing > -ringSpacing()
+          && (!world.finishLine || nextRingY > world.finishLine.y + ringRadius())) {
+          makeRing(nextRingY);
+        }
+      }
     }
-    world.rings = world.rings.filter((ring) => ring.y < height + ring.radius + 30);
-    world.stars = world.stars.filter((star) => !star.collected && star.y < height + 30);
-    world.pickups = world.pickups.filter((pickup) => !pickup.collected && pickup.y < height + 30);
+    world.rings = world.rings.filter((ring) => world.mode === "reverse"
+      ? ring.y > -ring.radius - 30
+      : ring.y < height + ring.radius + 30);
+    world.stars = world.stars.filter((star) => !star.collected
+      && (world.mode === "reverse" ? star.y > -30 : star.y < height + 30));
+    world.pickups = world.pickups.filter((pickup) => !pickup.collected
+      && (world.mode === "reverse" ? pickup.y > -30 : pickup.y < height + 30));
 
     if (player.y > height + 24) {
       showGameOver();
@@ -2790,6 +3399,10 @@
   }
 
   function checkLevelCompletion() {
+    if (world.mode === "break" && world.levelMode && world.breakHits >= 10) {
+      showLevelComplete();
+      return true;
+    }
     if (!world.levelMode || !world.finishLine) return false;
     const finish = world.finishLine;
     const touched = finish.orientation === "vertical"
@@ -2844,19 +3457,31 @@
     if (world.mode === "castle") drawCastleArena();
     if (world.mode === "bounce") drawBounceArena();
     if (world.mode === "slime") drawSlimeArena();
-    if (world.mode === "kite") drawKiteArena();
+    if (world.mode === "kite" || world.mode === "color fly") drawKiteArena();
+    drawModeWalls();
     drawFinishLine();
     drawSpawnPlatform();
+    drawBreakTrack();
     world.stars.forEach(drawStar);
     world.pickups.forEach(drawPickup);
-    world.rings.forEach(drawRing);
+    world.rings.forEach((ring) => {
+      context.save();
+      if (world.mode === "break" && ring.hitsRemaining > 0) {
+        context.globalAlpha = ring.hitsRemaining === 1 ? 0.48 : 1;
+      }
+      drawRing(ring);
+      context.restore();
+    });
     if (runnerModes.has(world.mode)) drawHopArena();
     if (world.mode === "jump") drawJumpPlatforms();
+    drawRaceRivals();
     drawPlayerTrail();
     drawSlimeAim();
+    drawProjectiles();
     drawPlayer();
     world.scorePopups.forEach(drawScorePopup);
     context.restore();
+    drawColorSwapWarning();
   }
 
   function gameFrame(time) {
@@ -2872,10 +3497,15 @@
   }
 
   canvas.addEventListener("pointermove", (event) => {
-    if (world.mode !== "slime") return;
+    if (!["slime", "slide", "dodge"].includes(world.mode)) return;
     const bounds = canvas.getBoundingClientRect();
-    world.slimeAimX = event.clientX - bounds.left;
-    world.slimeAimY = event.clientY - bounds.top;
+    const pointerX = event.clientX - bounds.left;
+    if (world.mode === "slime") {
+      world.slimeAimX = pointerX;
+      world.slimeAimY = event.clientY - bounds.top;
+    } else if (event.buttons > 0) {
+      player.targetX = pointerX;
+    }
   });
   canvas.addEventListener("pointerdown", (event) => {
     event.preventDefault();
@@ -2883,6 +3513,9 @@
       const bounds = canvas.getBoundingClientRect();
       world.slimeAimX = event.clientX - bounds.left;
       world.slimeAimY = event.clientY - bounds.top;
+    } else if (world.mode === "slide" || world.mode === "dodge") {
+      const bounds = canvas.getBoundingClientRect();
+      player.targetX = event.clientX - bounds.left;
     }
     jump();
   });
@@ -2896,9 +3529,16 @@
     jump();
   });
   window.addEventListener("pointerup", releaseKiteLift);
+  window.addEventListener("pointerup", () => {
+    if (world.mode === "slide" || world.mode === "dodge") player.targetX = null;
+  });
   window.addEventListener("pointercancel", releaseKiteLift);
   window.addEventListener("blur", releaseKiteLift);
   document.addEventListener("keyup", releaseKiteLift);
+  document.addEventListener("keyup", (event) => {
+    if ((event.code === "ArrowLeft" || event.code === "KeyA") && player.moveDirection < 0) player.moveDirection = 0;
+    if ((event.code === "ArrowRight" || event.code === "KeyD") && player.moveDirection > 0) player.moveDirection = 0;
+  });
   pauseButton.addEventListener("click", pauseGame);
   document.addEventListener("pointerdown", unlockBackgroundMusic, true);
   document.addEventListener("keydown", unlockBackgroundMusic, true);
