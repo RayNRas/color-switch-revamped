@@ -41,9 +41,14 @@
     ["reverse", true], ["race", true], ["color swap", true], ["control", true],
     ["zigzag", true], ["slide", true], ["dodge", true], ["break", true],
     ["color fly", true], ["gravity", true], ["split", true], ["spin", true],
-    ["shoot", true], ["turn", true]
+    ["shoot", true], ["turn", true], ["cave", true], ["climb", true],
+    ["black and white", true]
   ]);
   const modeInstructions = {
+    cave: "Follow the shrinking light through color-matched obstacles. Keep the next passage in view.",
+    climb: "Tap to switch between the two colored rails while the ball climbs automatically.",
+    "black and white": "Switch between black and white, then pass through the opposite-colored sections.",
+    line: "Tap to bounce along the winding path. Stay ahead of the pursuing spike.",
     reverse: "Tap to jump upward, then fall through the course as you work your way down.",
     race: "Race against three rivals through an auto-running obstacle course. Tap to jump and slam.",
     "color swap": "Your color switches at a steady pace. The sides flash the next color three times before each change.",
@@ -131,6 +136,10 @@
     classic: 122,
     "color swap": 110,
     control: 60,
+    cave: 120,
+    climb: 70,
+    "black and white": 120,
+    line: 50,
     galaxy: 60,
     invader: 50,
     kite: 72,
@@ -158,10 +167,39 @@
   }
   const colors = ["#32E2F1", "#FFE80F", "#8C12FB", "#FF0080"];
   const spinSpeed = 1.05;
+  const obstacleSpacingMultiplier = 1.5;
+  const classicObstacleGuide = [
+    { pattern: "ring", name: "Segmented Ring", category: "ROTATING", description: "A four-color ring that may use a circular or polygonal outline. Time your bounce to pass through the center." },
+    { pattern: "twin", name: "Touching Twin Rings", category: "PAIRED", description: "Two adjacent rings spin in sync. Their inward-facing colors line up across the middle." },
+    { pattern: "double", name: "Double Ring", category: "COUNTER-ROTATING", description: "The outer and inner color bands spin in opposite directions. Look for their planned matching-color crossing." },
+    { pattern: "cross", name: "Cross Spinners", category: "PAIRED", description: "Two four-arm crosses rotate together, with matching inner arms aligned horizontally across the center lane." },
+    { pattern: "triangle", name: "Triangle", category: "ROTATING", description: "Three colored sides rotate around an open center. Pass through without touching a mismatched side." },
+    { pattern: "line", name: "Color Line", category: "MOVING", description: "A full-width segmented bar slides its color sections sideways as you cross it." },
+    { pattern: "backspinCircle", name: "Backspin Circle", category: "REVERSE SPIN", description: "A four-color circle turns steadily in the reverse direction." },
+    { pattern: "waveSquare", name: "Waving Square", category: "DRIFTING", description: "A rotating square slowly rises and falls while keeping its colored sides." },
+    { pattern: "waveGates", name: "Wave Gates", category: "TRAVELING WAVE", description: "Four stacked pairs of short platforms share one color per pair and slide in and out quickly with a slight traveling-wave delay." },
+    { pattern: "reverseTriangle", name: "Reverse Triangle", category: "REVERSE SPIN", description: "A three-sided spinner turns opposite to the regular triangle." },
+    { pattern: "diamond", name: "Diamond", category: "ROTATING", description: "A square turned onto a point spins around the center lane." },
+    { pattern: "sideSweep", name: "Side-Sweep Ring", category: "SIDE TO SIDE", description: "A segmented ring sweeps horizontally across the screen while it rotates." },
+    { pattern: "bobbingHexagon", name: "Bobbing Hexagon", category: "DRIFTING", description: "A six-sided ring spins while gently bobbing up and down." },
+    { pattern: "pulseRing", name: "Pulsing Ring", category: "PULSING", description: "A circular ring expands and contracts as its color segments rotate." },
+    { pattern: "octagon", name: "Octagon", category: "FIXED COLOR SIDES", description: "Eight rotating sides keep a fixed, repeating four-color order." },
+    { pattern: "fastRing", name: "Fast Ring", category: "FAST SPIN", description: "A segmented circle spins faster than a regular ring." },
+    { pattern: "wobbleCircle", name: "Wobble Circle", category: "ROCKING", description: "A segmented circle rocks back and forth instead of completing full turns." },
+    { pattern: "shrinkingSquare", name: "Pulsing Square", category: "PULSING", description: "A rotating square repeatedly shrinks and expands around the center." },
+    { pattern: "waveHexagon", name: "Wave Hexagon", category: "REVERSE SPIN", description: "A hexagon drifts up and down while spinning backward." },
+    { pattern: "pinwheel", name: "Pinwheel", category: "FAST MOVING", description: "A compact four-blade spinner rotates quickly and sweeps from side to side." }
+  ];
+  const classicObstacleTypes = classicObstacleGuide
+    .filter((obstacle) => obstacle.pattern !== "pinwheel")
+    .map((obstacle) => obstacle.pattern);
+  const waveGatePairCount = 4;
+  const waveGateTargetPairIndex = 1;
   const trailLifetime = 0.32;
   const world = {
     rings: [],
     classicObstacleIndex: 0,
+    classicRecentColors: [],
     stars: [],
     scorePopups: [],
     pickups: [],
@@ -201,6 +239,9 @@
     colorSwapClock: 0,
     colorSwapWarning: 0,
     colorSwapNextColor: null,
+    caveLightRadius: 0,
+    climb: { side: 0, distance: 0, nextY: 0, obstacles: [] },
+    line: { chaserY: 0, chaserSpeed: 0, rotation: 0 },
     gravityDirection: 1,
     zigzagDirection: 1,
     turnAngle: -Math.PI / 2,
@@ -223,7 +264,8 @@
   const playableModes = new Set([
     "classic", "bounce", "hop", "jump", "slime", "castle", "run", "kite",
     "reverse", "race", "color swap", "control", "zigzag", "slide", "dodge", "break",
-    "color fly", "gravity", "split", "spin", "shoot", "turn"
+    "color fly", "gravity", "split", "spin", "shoot", "turn", "cave", "climb",
+    "black and white", "line"
   ]);
   const runnerModes = new Set(["hop", "run", "race"]);
   const player = {
@@ -243,12 +285,13 @@
     // Hop mode state.
     hopSlammed: false,
     hopPlatform: null,
+    jumpPlatform: null,
     moveDirection: 0,
     targetX: null,
     rotation: 0
   };
-  const baseStarRadius = 16.5;
-  const basePickupRadius = 14;
+  const baseStarRadius = 31;
+  const basePickupRadius = 24;
   let width = 0;
   let height = 0;
   let pixelRatio = 1;
@@ -283,9 +326,24 @@
   // Slime mode physics.
   const slimeGravity = 820;
   const shapeTypes = ["circle", "triangle", "square", "hexagon"];
+  function baseRingRadius() {
+    return Math.min(width * 0.42, height * 0.23);
+  }
+
+  function baseRingThickness() {
+    return Math.min(width * 0.047, height * 0.028);
+  }
+
+  function ringThickness() {
+    return baseRingThickness() * 1.15;
+  }
+
   function ringRadius() {
-    if (world.mode === "jump") return Math.min(width * 0.34, 96 * gameScale());
-    return Math.min(width * 0.29, 122 * gameScale());
+    return (baseRingRadius() + baseRingThickness() / 2) * 0.75 - ringThickness() / 2;
+  }
+
+  function ringPatternRadius(pattern) {
+    return ringRadius() * (pattern === "triangle" ? 1.05 : 1);
   }
 
   function gameScale() {
@@ -343,6 +401,12 @@
         if (progress < 1) requestAnimationFrame(restoreVolume);
       };
       requestAnimationFrame(restoreVolume);
+      return;
+    }
+    if (world.mode === "climb") {
+      world.climb.side = 1 - world.climb.side;
+      player.x = width * (world.climb.side === 0 ? 0.22 : 0.78);
+      playSoundEffect("colorSwitch");
       return;
     }
 
@@ -435,14 +499,37 @@
   }
 
   function ringSpacing() {
-    if (world.mode === "jump") return jumpPlatformSpacing() * 2;
+    if (world.mode === "jump") return jumpPlatformSpacing() * 2 * obstacleSpacingMultiplier;
     const difficulty = world.mode === "classic" && !world.levelMode ? Math.min(1, world.elapsed / 90) : 0;
-    if (world.mode === "classic") return Math.min(height * (0.54 - difficulty * 0.02), width * 1.05);
-    return Math.min(height * (0.66 - difficulty * 0.04), width * 1.25);
+    if (world.mode === "classic" || world.mode === "line") {
+      return Math.min(height * (0.54 - difficulty * 0.02), width * 1.05) * obstacleSpacingMultiplier;
+    }
+    return Math.min(height * (0.66 - difficulty * 0.04), width * 1.25) * obstacleSpacingMultiplier;
   }
 
   function jumpPlatformSpacing() {
     return 205 * gameScale();
+  }
+
+  function linePathX(y) {
+    const distance = height * 0.55 - y;
+    const evolution = Math.max(0, world.elapsed - 2);
+    const curveAmount = Math.min(1, evolution / 5);
+    const amplitude = Math.min(width * 0.22, 96 * gameScale()) * curveAmount;
+    const primary = Math.sin(distance * 0.005 + evolution * 0.28);
+    const secondary = Math.sin(distance * 0.009 - evolution * 0.19) * 0.28;
+    return width / 2 + (primary + secondary) * amplitude;
+  }
+
+  function displayColor(color) {
+    if (world.mode === "black and white") return color % 2 === 0 ? "#000000" : "#FFFFFF";
+    return colors[color];
+  }
+
+  function obstacleColorMatchesBall(obstacleColor, ballColor) {
+    return world.mode === "black and white"
+      ? obstacleColor !== ballColor
+      : obstacleColor === ballColor;
   }
 
   function hopDifficulty() {
@@ -457,7 +544,7 @@
     canvas.width = Math.round(width * pixelRatio);
     canvas.height = Math.round(height * pixelRatio);
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    player.radius = 11 * gameScale();
+    player.radius = 16 * gameScale();
     player.x = world.running && runnerModes.has(world.mode)
       ? width * 0.26
       : world.running && world.mode === "castle"
@@ -469,12 +556,19 @@
     if (world.running && world.mode === "castle" && player.grounded) {
       player.y = castleFloorY(world.castle.floorIndex) - player.radius;
     }
+    if (world.running && world.mode === "line") player.x = linePathX(player.y);
+    if (world.running && world.mode === "climb") {
+      world.climb.side = Math.min(1, Math.max(0, world.climb.side));
+      player.x = width * (world.climb.side === 0 ? 0.22 : 0.78);
+    }
     world.bounceFloorY = height * 0.78;
     if (world.running && world.mode === "bounce" && player.grounded) player.y = world.bounceFloorY - player.radius;
     for (const ring of world.rings) {
       ring.radius = ring.pattern === "pinwheel"
-        ? 23 * gameScale()
-        : ringRadius() * (ring.pattern === "triangle" ? 1.45 : 1);
+        ? 15.75 * gameScale()
+        : ringPatternRadius(ring.pattern);
+      ring.thickness = ringThickness();
+      if (ring.pattern === "waveGates") configureWaveGates(ring);
       if (ring.pattern === "pinwheel") {
         ring.pathMinX = 40 * gameScale();
         ring.pathMaxX = width - ring.pathMinX;
@@ -482,6 +576,9 @@
         ring.previousX = ring.x;
       } else {
         if (world.mode !== "color fly") ring.x = width / 2;
+      }
+      if (world.mode === "classic" && ring.targetColor !== undefined) {
+        alignClassicColorObstacle(ring, ring.targetColor);
       }
     }
     if (world.mode !== "color fly") {
@@ -553,12 +650,162 @@
     panel.querySelector('[data-action="modes"]').addEventListener("click", showModes);
     panel.querySelector("[data-home-endless]").addEventListener("click", () => startGame("classic"));
     panel.querySelectorAll("[data-home-info]").forEach((button) => {
-      button.addEventListener("click", () => showWipMode(button.dataset.homeInfo, false));
+      button.addEventListener("click", () => {
+        if (button.dataset.homeInfo === "help") showObstacleGuide();
+        else showWipMode(button.dataset.homeInfo, false);
+      });
     });
     panel.querySelectorAll("[data-home-mode]").forEach((button) => {
       button.addEventListener("click", () => showLevelSelect(button.dataset.homeMode));
     });
     panel.querySelector('[data-home-action="modes"]').addEventListener("click", showModes);
+  }
+
+  function obstacleGuidePreview(pattern, name) {
+    const circle = (cx, cy, radius, thickness = 6) => {
+      const circumference = Math.PI * 2 * radius;
+      const segmentLength = circumference / colors.length;
+      return colors.map((color, index) => (
+        `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${color}" stroke-width="${thickness}" stroke-linecap="round" stroke-dasharray="${segmentLength - 2} ${circumference - segmentLength + 2}" stroke-dashoffset="${-index * segmentLength}" transform="rotate(-90 ${cx} ${cy})"/>`
+      )).join("");
+    };
+    const polygon = (sides, cx = 48, cy = 48, radius = 30, rotation = -Math.PI / 2, sequence = colors.map((_, index) => index)) => {
+      const vertices = Array.from({ length: sides }, (_, index) => {
+        const angle = rotation + index * Math.PI * 2 / sides;
+        return { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
+      });
+      return vertices.map((start, index) => {
+        const end = vertices[(index + 1) % sides];
+        return `<line x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}" stroke="${colors[sequence[index % sequence.length]]}" stroke-width="7" stroke-linecap="round"/>`;
+      }).join("");
+    };
+    const verticalWave = `<path d="M15 48c7-15 13-15 20 0s13 15 20 0 13-15 20 0 13 15 20 0" fill="none" stroke="#f3f1f5" stroke-width="3" stroke-linecap="round"/>`;
+    let art = "";
+
+    switch (pattern) {
+      case "ring":
+        art = circle(48, 48, 27);
+        break;
+      case "twin":
+        art = circle(34, 48, 19, 5) + circle(62, 48, 19, 5);
+        break;
+      case "double":
+        art = circle(48, 48, 30, 5) + circle(48, 48, 19, 5);
+        break;
+      case "cross":
+        art = `<path d="M48 43V15" stroke="${colors[3]}" stroke-width="9" stroke-linecap="round"/><path d="M48 53v28" stroke="${colors[2]}" stroke-width="9" stroke-linecap="round"/><path d="M43 48H15" stroke="${colors[1]}" stroke-width="9" stroke-linecap="round"/><path d="M53 48h28" stroke="${colors[0]}" stroke-width="9" stroke-linecap="round"/>`;
+        art += `<rect x="43" y="43" width="10" height="10" fill="${colors[2]}"/>`;
+        break;
+      case "triangle":
+        art = polygon(3, 48, 48, 31, -Math.PI / 2, [0, 3, 1]);
+        break;
+      case "line":
+        art = colors.map((color, index) => `<path d="M${8 + index * 20} 48h20" stroke="${color}" stroke-width="9"/>`).join("");
+        art += `<path d="M26 30h43m-8-7 8 7-8 7" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "backspinCircle":
+        art = circle(48, 48, 27);
+        art += `<path d="M69 26a27 27 0 0 0-40-3m-1 0 1-9m-1 9 9-1" fill="none" stroke="#f3f1f5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+        break;
+      case "waveSquare":
+        art = polygon(4, 48, 48, 27, -Math.PI / 4);
+        art += `<path d="M14 15v14m-5-5 5 5 5-5M82 81V67m-5 5 5-5 5 5" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "waveGates":
+        art = Array.from({ length: waveGatePairCount }, (_, pair) => {
+          const centerY = 14 + pair * 23;
+          const gap = [18, 30, 22, 34][pair];
+          const color = colors[pair];
+          return [-1, 1].map((side) => {
+            const x = 48 + side * (gap / 2 + 5);
+            return `<rect x="${x - 5}" y="${centerY - 9}" width="10" height="18" rx="5" fill="${color}"/>`;
+          }).join("");
+        }).join("");
+        break;
+      case "reverseTriangle":
+        art = polygon(3, 48, 48, 31, -Math.PI / 2, [0, 3, 1]);
+        art += `<path d="M72 25a28 28 0 0 1-37 47m-1 0 1 9m-1-9 9 1" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "diamond":
+        art = polygon(4, 48, 48, 31, 0);
+        break;
+      case "sideSweep":
+        art = circle(48, 48, 25);
+        art += `<path d="M7 48h15m-5-5 5 5-5 5m72-5H79m5-5-5 5 5 5" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "bobbingHexagon":
+        art = polygon(6, 48, 48, 29);
+        art += `<path d="M14 21v14m-5-5 5 5 5-5M82 75V61m-5 5 5-5 5 5" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "pulseRing":
+        art = circle(48, 48, 30, 5) + circle(48, 48, 19, 4);
+        break;
+      case "octagon":
+        art = polygon(8, 48, 48, 30, -Math.PI / 8, [0, 1, 2, 3, 0, 1, 2, 3]);
+        break;
+      case "fastRing":
+        art = circle(48, 48, 27);
+        art += `<path d="M16 14l-6 1 2-6m67 66 6-1-2 6" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "wobbleCircle":
+        art = circle(48, 48, 27);
+        art += `<path d="M12 40c8-12 16-12 24 0m24 16c8 12 16 12 24 0" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "shrinkingSquare":
+        art = polygon(4, 48, 48, 30, -Math.PI / 4);
+        art += `<path d="M48 8v14m-5-5 5 5 5-5M48 88V74m-5 5 5-5 5 5" fill="none" stroke="#f3f1f5" stroke-width="3"/>`;
+        break;
+      case "waveHexagon":
+        art = polygon(6, 48, 48, 28);
+        art += verticalWave;
+        break;
+      case "pinwheel":
+        art = Array.from({ length: 4 }, (_, index) => (
+          `<path d="M48 48 42 13q1-5 6-4l6 33z" fill="${colors[index]}" transform="rotate(${index * 90} 48 48)"/>`
+        )).join("");
+        art += `<circle cx="48" cy="48" r="5" fill="${colors[3]}"/>`;
+        break;
+      default:
+        art = circle(48, 48, 27);
+    }
+
+    return `<svg viewBox="0 0 96 96" role="img" aria-label="${name} illustration" xmlns="http://www.w3.org/2000/svg">${art}</svg>`;
+  }
+
+  function showObstacleGuide() {
+    setGameplayActive(false);
+    setBackgroundMusic("menu");
+    hud.classList.remove("visible");
+    controls.classList.remove("visible");
+    panel.className = "panel obstacle-guide-panel";
+    panel.innerHTML = `
+      <section class="obstacle-guide" aria-labelledby="obstacle-guide-title">
+        <header class="obstacle-guide-header">
+          <button class="obstacle-guide-back" data-action="back-home" aria-label="Back to main menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4-8 8 8 8M7 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div>
+            <p class="obstacle-guide-eyebrow">HOW TO PLAY</p>
+            <h1 class="obstacle-guide-title" id="obstacle-guide-title">CLASSIC OBSTACLES</h1>
+          </div>
+        </header>
+        <p class="obstacle-guide-hint">Scroll to see how each obstacle moves and how to pass it.</p>
+        <div class="obstacle-guide-list" role="list" aria-label="Classic obstacle guide" tabindex="0">
+          ${classicObstacleGuide.map((obstacle) => `
+            <article class="obstacle-guide-card" role="listitem">
+              <div class="obstacle-guide-preview">${obstacleGuidePreview(obstacle.pattern, obstacle.name)}</div>
+              <div class="obstacle-guide-copy">
+                <p class="obstacle-guide-category">${obstacle.category}</p>
+                <h2>${obstacle.name}</h2>
+                <p>${obstacle.description}</p>
+              </div>
+            </article>
+          `).join("")}
+        </div>
+      </section>
+    `;
+    panel.querySelector('[data-action="back-home"]').addEventListener("click", showMenu);
+    panel.querySelector('[data-action="back-home"]').focus();
   }
 
   // Screen: mode browser.
@@ -751,46 +998,91 @@
   // Shared gameplay setup and level initialization.
   function makeRing(y, x = null) {
     const pinwheelWeight = Math.min(4, Math.floor(world.score / 4));
-    const classicPatterns = ["ring", "twin", "triangle", "line", "wheel", ...Array(pinwheelWeight + 1).fill("pinwheel")];
+    const classicPatterns = [...classicObstacleTypes, ...Array(pinwheelWeight + 1).fill("pinwheel")];
     const pattern = world.mode === "split"
       ? "twin"
-      : world.mode === "spin"
-      ? "wheel"
       : world.mode === "classic"
       ? world.classicObstacleIndex++ === 0
         ? "ring"
         : classicPatterns[Math.floor(Math.random() * classicPatterns.length)]
       : "ring";
-    const shape = pattern === "triangle"
+    const shape = pattern === "triangle" || pattern === "reverseTriangle"
       ? "triangle"
+      : ["waveSquare", "diamond", "shrinkingSquare"].includes(pattern)
+      ? "square"
+      : pattern === "bobbingHexagon" || pattern === "waveHexagon"
+      ? "hexagon"
+      : pattern === "octagon"
+      ? "octagon"
       : pattern === "ring"
       ? shapeTypes[Math.floor(Math.random() * shapeTypes.length)]
       : "circle";
-    const sides = shape === "hexagon" ? 6 : shape === "triangle" ? 3 : 4;
-    const sequence = pattern === "pinwheel" ? [1, 2, 3, 0] : makeColorSequence(sides);
+    const sides = shape === "hexagon" ? 6 : shape === "octagon" ? 8 : shape === "triangle" ? 3 : 4;
+    const switchColor = world.mode === "classic" && pattern !== "pinwheel"
+      ? chooseClassicSwitchColor()
+      : undefined;
+    const sequence = world.mode === "black and white"
+      ? Array.from({ length: sides }, (_, index) => index % 2)
+      : pattern === "pinwheel"
+      ? [1, 2, 3, 0]
+      : pattern === "octagon"
+      ? [0, 1, 2, 3, 0, 1, 2, 3]
+      : makeColorSequence(sides, switchColor);
     const angle = Math.random() * Math.PI * 2;
     const pinwheelPadding = 60 * gameScale();
+    const baseRadius = pattern === "shrinkingSquare" ? ringPatternRadius(pattern) * 0.86 : ringPatternRadius(pattern);
+    const obstacleThickness = ringThickness();
     const ring = {
       x: pattern === "pinwheel"
         ? pinwheelPadding
-        : x ?? (world.mode === "jump" ? jumpXAt(y) : width / 2),
+        : x ?? (world.mode === "jump" ? jumpXAt(y) : world.mode === "line" ? linePathX(y) : width / 2),
       y,
-      radius: pattern === "pinwheel" ? 23 * gameScale() : ringRadius() * (pattern === "triangle" ? 1.45 : 1),
+      radius: pattern === "pinwheel" ? 15.75 * gameScale() : baseRadius,
+      baseRadius,
+      baseX: x ?? width / 2,
+      baseY: y,
+      baseAngle: angle + (pattern === "diamond" ? Math.PI / 4 : 0),
+      motionPhase: Math.random() * Math.PI * 2,
+      verticalAmplitude: pattern === "waveSquare" ? height * 0.035
+        : pattern === "bobbingHexagon" ? height * 0.045
+        : pattern === "waveHexagon" ? height * 0.025 : 0,
+      verticalSpeed: pattern === "waveSquare" ? 0.65
+        : pattern === "bobbingHexagon" ? 0.48
+        : pattern === "waveHexagon" ? 0.9 : 0,
+      horizontalAmplitude: pattern === "sideSweep" ? width * 0.2 : 0,
+      radiusPulse: pattern === "pulseRing" ? 0.12 : pattern === "shrinkingSquare" ? 0.14 : 0,
+      radiusPulseSpeed: pattern === "pulseRing" ? 0.85 : pattern === "shrinkingSquare" ? 1.15 : 0,
+      angleWobble: pattern === "wobbleCircle" ? 0.42 : 0,
+      angleWobbleSpeed: pattern === "wobbleCircle" ? 0.72 : 0,
+      gateBarHeight: 0,
+      gateBarWidth: 0,
+      gateRowSpacing: 0,
+      gateMinGap: 0,
+      gateMaxGap: 0,
+      gateSpeed: pattern === "waveGates" ? 4.8 : 0.9,
+      gatePhase: Math.random() * Math.PI * 2,
+      gatePhaseStep: 0,
       pattern,
       shape,
       sides,
       colors: sequence,
       twinColors: mirroredTwinColors(sequence),
-      angle,
+      innerColors: sequence.map((_, index) => sequence[(index + 1) % sequence.length]),
+      angle: angle + (pattern === "diamond" ? Math.PI / 4 : 0),
       spin: world.mode === "control" || (world.mode === "zigzag" && world.rings.length % 2 === 0)
         ? 0
+        : pattern === "backspinCircle" || pattern === "reverseTriangle" ? -spinSpeed
+        : pattern === "fastRing" ? spinSpeed * 2.2
+        : pattern === "waveHexagon" ? -spinSpeed * 0.8
+        : pattern === "wobbleCircle" ? 0
+        : pattern === "pinwheel" ? spinSpeed * 3.5
         : world.mode === "spin" ? spinSpeed * 2.4 : spinSpeed,
       pathMinX: pinwheelPadding,
       pathMaxX: width - pinwheelPadding,
       pathDirection: 1,
       pathSpeed: 145 * gameScale(),
       previousX: pattern === "pinwheel" ? pinwheelPadding : null,
-      thickness: 24 * gameScale(),
+      thickness: obstacleThickness,
       linePhase: Math.random() * width,
       lineSpeed: 110 * gameScale(),
       lineSeed: Math.floor(Math.random() * 0x7fffffff),
@@ -800,30 +1092,29 @@
       broken: false
     };
 
+    if (pattern === "waveGates") configureWaveGates(ring);
+
+    if (switchColor !== undefined
+      && ["twin", "double", "cross", "waveGates", "octagon"].includes(pattern)) {
+      alignClassicColorObstacle(ring, switchColor);
+    }
+
     if (pattern === "pinwheel") {
-      const rowCount = Math.min(4, 1 + Math.floor(world.score / 4));
-      const pathSpan = ring.pathMaxX - ring.pathMinX;
-      for (let index = 0; index < rowCount; index += 1) {
-        const progress = rowCount === 1 ? 0 : index / (rowCount - 1);
-        const x = ring.pathMinX + pathSpan * progress;
-        world.rings.push({
-          ...ring,
-          x,
-          previousX: x,
-          pathDirection: index % 2 === 0 ? 1 : -1,
-          pathRowLead: index === 0,
-          angle: ring.angle + index * Math.PI / 6
-        });
-      }
+      world.rings.push(ring);
       return;
     }
 
     world.rings.push(ring);
+    const starY = pattern === "waveGates"
+      ? y + (waveGatePairCount - 1) / 2 * ring.gateRowSpacing
+        + ring.gateBarHeight / 2 + starRadius() * 1.5
+      : pattern === "twin"
+        ? y - twinSpinnerRadius(ring) - starRadius() * 1.5
+        : y - (pattern === "line" ? 30 * gameScale() : 0);
     world.stars.push({
       x: ring.x,
-      y: y - (pattern === "line" ? 30 * gameScale() : 0),
+      y: starY,
       collected: false,
-      rotation: Math.random() * 0.5,
       pulse: Math.random() * Math.PI * 2
     });
 
@@ -841,16 +1132,44 @@
         });
       }
     } else {
-      const pickupY = y + ring.radius + 45;
+      const nearestRing = world.mode === "color fly"
+        ? null
+        : world.rings.reduce((nearest, candidate) => (
+          candidate !== ring && candidate.pattern !== "pinwheel"
+            && (!nearest || Math.abs(candidate.y - y) < Math.abs(nearest.y - y)) ? candidate : nearest
+        ), null);
+      const pickupY = nearestRing
+        ? (y + nearestRing.y) / 2
+        : world.mode === "color fly"
+        ? y + ring.radius + 45
+        : (y + player.y) / 2;
       const pickupColor = ringSurfaceAt(ring, ring.x, ring.y + ring.radius).color;
       world.pickups.push({
         x: ring.x,
         y: pickupY,
         color: pickupColor,
         allowedColors: ring.colors.slice(),
+        nextColor: world.mode === "classic" ? switchColor : ring.targetColor,
+        targetRing: world.mode === "classic" ? ring : null,
         collected: false
       });
     }
+  }
+
+  function configureWaveGates(ring) {
+    ring.gateBarWidth = Math.max(ringThickness() * 1.25, 10 * gameScale());
+    ring.gateBarHeight = Math.max(ring.gateBarWidth * 2, ringPatternRadius("waveGates") * 0.34);
+    ring.gateRowSpacing = ring.gateBarHeight * 1.12;
+    ring.gatePhaseStep = ring.gateSpeed * ring.gateRowSpacing / (220 * gameScale());
+    ring.gateMinGap = Math.max(ring.gateBarWidth * 0.2, 2 * gameScale());
+    ring.gateMaxGap = Math.max(
+      ring.gateMinGap,
+      Math.min(
+        width * 0.32,
+        width - 2 * (ring.gateBarWidth + player.radius + 2 * gameScale())
+      )
+    );
+    ring.thickness = ring.gateBarWidth;
   }
 
   function makeBreakTrack() {
@@ -957,7 +1276,7 @@
       context.beginPath();
       context.arc(track.x, track.y, track.radius,
         angle - track.segmentWidth / 2, angle + track.segmentWidth / 2);
-      context.strokeStyle = colors[segment.color];
+      context.strokeStyle = displayColor(segment.color);
       context.stroke();
     }
     context.restore();
@@ -990,7 +1309,7 @@
     context.restore();
   }
 
-  function makeColorSequence(length) {
+  function makeColorSequence(length, requiredColor) {
     if (length === colors.length) {
       const sequence = colors.map((_, index) => index);
       for (let i = sequence.length - 1; i > 0; i -= 1) {
@@ -1000,10 +1319,14 @@
       return sequence;
     }
 
-    if (length === 3) return [0, 3, 1];
+    if (length === 3) {
+      const sequence = [0, 3, 1];
+      if (requiredColor !== undefined && !sequence.includes(requiredColor)) sequence[0] = requiredColor;
+      return sequence;
+    }
 
     if (length === 6) {
-      const firstColor = Math.floor(Math.random() * colors.length);
+      const firstColor = requiredColor ?? Math.floor(Math.random() * colors.length);
       const remainingColors = colors
         .map((_, index) => index)
         .filter((index) => index !== firstColor);
@@ -1030,9 +1353,67 @@
     return availableColors[Math.floor(Math.random() * availableColors.length)];
   }
 
+  function chooseClassicSwitchColor(allowedColors = colors.map((_, index) => index)) {
+    const recent = new Set(world.classicRecentColors.slice(-2));
+    const palette = [...new Set(allowedColors)];
+    const differentColors = palette.filter((color) => color !== player.color);
+    const availableColors = differentColors.filter((color) => !recent.has(color));
+    const candidates = availableColors.length ? availableColors : differentColors;
+    if (!candidates.length) {
+      throw new Error("Classic obstacle has no color available for its next switch.");
+    }
+    const nextColor = candidates[Math.floor(Math.random() * candidates.length)];
+    world.classicRecentColors.push(nextColor);
+    if (world.classicRecentColors.length > 2) world.classicRecentColors.shift();
+    return nextColor;
+  }
+
+  function alignClassicColorObstacle(ring, targetColor) {
+    const alternatives = colors
+      .map((_, index) => index)
+      .filter((index) => index !== targetColor);
+    const estimatedClimbSpeed = 220 * gameScale();
+    const estimatedTravelTime = Math.max(0, (player.y - ring.y) / estimatedClimbSpeed);
+    if (ring.pattern === "waveGates") {
+      const targetPairY = ring.y
+        + (waveGateTargetPairIndex - (waveGatePairCount - 1) / 2) * ring.gateRowSpacing;
+      const targetPairTravelTime = Math.max(0, (player.y - targetPairY) / estimatedClimbSpeed);
+      // Time the target pair to be open at the predicted crossing.
+      ring.gatePhase = Math.PI / 2
+        - (world.elapsed + targetPairTravelTime) * ring.gateSpeed
+        - waveGateTargetPairIndex * ring.gatePhaseStep;
+      ring.colors = [alternatives[0], targetColor, alternatives[1], alternatives[2]];
+      ring.twinColors = ring.colors.slice();
+      ring.targetColor = targetColor;
+      return;
+    }
+    if (ring.pattern === "octagon") {
+      const targetSide = ring.colors.indexOf(targetColor);
+      const segmentAngle = Math.PI * 2 / ring.sides;
+      ring.angle = Math.PI / 2 - (targetSide + 0.5) * segmentAngle - ring.spin * estimatedTravelTime;
+      ring.targetColor = targetColor;
+      return;
+    }
+    const targetAngle = ring.pattern === "twin" ? -Math.PI / 4 : Math.PI / 4;
+    if (ring.pattern === "twin") {
+      ring.colors = [targetColor, alternatives[0], alternatives[1], alternatives[2]];
+      ring.twinColors = [alternatives[0], alternatives[1], targetColor, alternatives[2]];
+    } else if (ring.pattern === "double") {
+      ring.colors = [targetColor, alternatives[0], targetColor, alternatives[1]];
+      ring.innerColors = [alternatives[0], targetColor, alternatives[1], targetColor];
+    } else if (ring.pattern === "cross") {
+      ring.colors = [targetColor, alternatives[0], alternatives[1], alternatives[2]];
+      ring.twinColors = [alternatives[2], alternatives[1], targetColor, alternatives[0]];
+    }
+    ring.angle = targetAngle - ring.spin * estimatedTravelTime;
+    ring.targetColor = targetColor;
+  }
+
   function startGame(mode, levelMode = false) {
     unlockSoundEffects();
     setBackgroundMusicForMode(mode);
+    overlay.classList.add("hidden");
+    panel.replaceChildren();
     panel.className = "panel";
     world.running = false;
     world.mode = mode;
@@ -1041,6 +1422,7 @@
     world.finishLine = null;
     world.rings = [];
     world.classicObstacleIndex = 0;
+    world.classicRecentColors = [];
     world.stars = [];
     world.scorePopups = [];
     world.pickups = [];
@@ -1056,6 +1438,9 @@
     world.colorSwapClock = 0;
     world.colorSwapWarning = 0;
     world.colorSwapNextColor = null;
+    world.caveLightRadius = Math.min(width, height) * 0.62;
+    world.climb = { side: 0, distance: 0, nextY: height * 0.18, obstacles: [] };
+    world.line = { chaserY: 0, chaserSpeed: 28, rotation: 0 };
     world.gravityDirection = -1;
     world.zigzagDirection = 1;
     world.turnAngle = -Math.PI / 2;
@@ -1091,8 +1476,12 @@
     world.bounceDirection = 1;
     player.y = mode === "reverse"
       ? height * 0.32
+      : mode === "climb" || mode === "line"
+      ? height * 0.55
       : mode === "break"
       ? height / 2
+      : mode === "classic"
+      ? height * 0.62
       : mode === "castle"
       ? castleFloorY(0) - player.radius
       : mode === "bounce"
@@ -1100,7 +1489,7 @@
       : height * 0.72;
     player.velocity = 0;
     player.velocityX = 0;
-    player.grounded = mode === "bounce" || mode === "castle" || mode === "jump"
+    player.grounded = mode === "classic" || mode === "bounce" || mode === "castle" || mode === "jump"
       || ["color swap", "zigzag", "slide", "dodge", "break"].includes(mode);
     if (mode === "reverse" || mode === "break" || mode === "zigzag") player.grounded = false;
     player.wallSide = null;
@@ -1141,6 +1530,7 @@
     world.slimeShot = null;
     player.hopSlammed = false;
     player.hopPlatform = null;
+    player.jumpPlatform = null;
     player.rotation = 0;
     player.moveDirection = 0;
     player.targetX = null;
@@ -1151,6 +1541,14 @@
     }
     if (mode === "control" || mode === "slide" || mode === "shoot") player.y = height * 0.52;
     if (mode === "zigzag") player.x = width * 0.28;
+    if (mode === "climb") {
+      world.climb.nextY = player.y - 70 * gameScale();
+      player.x = width * 0.22;
+    }
+    if (mode === "line") {
+      player.x = linePathX(player.y);
+      world.line.chaserY = player.y + height * 0.38;
+    }
     if (mode === "kite" || mode === "color fly") {
       player.x = width * 0.28;
       player.y = height * 0.4;
@@ -1185,19 +1583,27 @@
           ? player.y - height * 5
           : height * 0.43 - verticalDistance, thickness: 28 * gameScale() };
     }
-    if (mode === "break") world.finishLine = null;
+    if (mode === "break" || mode === "climb") world.finishLine = null;
     player.color = Math.floor(Math.random() * colors.length);
+    if (mode === "classic") world.classicRecentColors = [player.color];
     if (mode === "race") {
       world.racers.forEach((racer, index) => {
         racer.color = (player.color + index + 1) % colors.length;
       });
     }
     if (mode === "classic" || mode === "control" || mode === "slide" || mode === "shoot"
-      || mode === "gravity" || mode === "split" || mode === "spin" || mode === "turn") {
+      || mode === "gravity" || mode === "split" || mode === "spin" || mode === "turn"
+      || mode === "cave" || mode === "black and white" || mode === "line") {
       for (let i = 0; i < 4; i += 1) {
-        makeRing(player.y - ringSpacing() * (i + 1));
+        const offset = mode === "classic"
+          ? height * 0.31 + ringSpacing() * i
+          : mode === "cave" ? height * 0.31 + ringSpacing() * i
+          : mode === "line" ? ringRadius() + player.radius + 18 * gameScale() + ringSpacing() * i
+          : ringSpacing() * (i + 1);
+        makeRing(player.y - offset);
       }
-      if (mode === "classic" || mode === "gravity" || mode === "split" || mode === "spin" || mode === "turn") {
+      if (mode === "classic" || mode === "gravity" || mode === "split" || mode === "spin"
+        || mode === "turn" || mode === "cave" || mode === "black and white" || mode === "line") {
         const firstRing = world.rings[0];
         if (mode === "classic") {
           firstRing.shape = "circle";
@@ -1205,8 +1611,28 @@
           firstRing.colors = makeColorSequence(4);
           firstRing.angle = Math.PI / 4;
         }
-        player.color = firstRing.colors[0];
+        if (mode === "line") {
+          firstRing.shape = "circle";
+          firstRing.sides = 4;
+          firstRing.colors = makeColorSequence(4);
+          firstRing.angle = Math.PI / 4 - firstRing.spin * 0.12;
+        }
+        player.color = mode === "black and white"
+          ? Math.floor(Math.random() * 2)
+          : firstRing.colors[0];
         if (world.pickups[0]) world.pickups[0].collected = true;
+        if (mode === "classic") {
+          world.classicRecentColors = [player.color];
+          for (const pickup of world.pickups) {
+            if (pickup.collected) continue;
+            pickup.nextColor = chooseClassicSwitchColor(pickup.targetRing?.colors);
+            if (pickup.targetRing
+              && ["twin", "double", "cross", "waveGates", "octagon"].includes(pickup.targetRing.pattern)) {
+              alignClassicColorObstacle(pickup.targetRing, pickup.nextColor);
+              pickup.allowedColors = pickup.targetRing.colors.slice();
+            }
+          }
+        }
       } else {
         player.color = world.rings[0].colors[0];
         if (world.pickups[0]) world.pickups[0].collected = true;
@@ -1231,14 +1657,17 @@
     } else if (mode === "color fly") {
       ensureColorFlyCourse();
       if (world.rings[0]) player.color = world.rings[0].colors[0];
+    } else if (mode === "climb") {
+      ensureClimbCourse();
     }
     scoreElement.textContent = "0";
-    controls.setAttribute("aria-label", mode === "kite" || mode === "color fly" ? "Flight controls" : mode === "shoot" ? "Shooting controls" : mode === "slime" ? "Slime aiming controls" : mode === "bounce" ? "Bounce controls" : mode === "hop" ? "Hop controls" : mode === "run" || mode === "race" ? "Run controls" : mode === "castle" ? "Castle controls" : "Jump controls");
+    controls.setAttribute("aria-label", mode === "climb" ? "Climb controls" : mode === "kite" || mode === "color fly" ? "Flight controls" : mode === "shoot" ? "Shooting controls" : mode === "slime" ? "Slime aiming controls" : mode === "bounce" ? "Bounce controls" : mode === "hop" ? "Hop controls" : mode === "run" || mode === "race" ? "Run controls" : mode === "castle" ? "Castle controls" : "Jump controls");
     controls.classList.toggle("castle-controls", mode === "castle");
     const jumpButton = document.getElementById("jump-button");
-    jumpButton.textContent = mode === "slide" ? "DRAG TO STEER" : mode === "control" ? "ROTATE NEXT RING" : mode === "kite" || mode === "color fly" ? "HOLD TO RISE" : mode === "shoot" ? "FIRE" : mode === "gravity" ? "REVERSE GRAVITY" : mode === "turn" ? "TURN" : mode === "slime" ? "AIM & LEAP" : mode === "hop" ? "TAP TO JUMP / SLAM" : mode === "run" || mode === "race" || mode === "bounce" || mode === "castle" || mode === "jump" || mode === "reverse" || mode === "zigzag" || mode === "dodge" || mode === "break" || mode === "split" || mode === "spin" ? "TAP TO JUMP" : "TAP TO BOUNCE";
+    jumpButton.textContent = mode === "climb" ? "SWITCH RAIL" : mode === "slide" ? "DRAG TO STEER" : mode === "control" ? "ROTATE NEXT RING" : mode === "kite" || mode === "color fly" ? "HOLD TO RISE" : mode === "shoot" ? "FIRE" : mode === "gravity" ? "REVERSE GRAVITY" : mode === "turn" ? "TURN" : mode === "slime" ? "AIM & LEAP" : mode === "hop" ? "TAP TO JUMP / SLAM" : mode === "run" || mode === "race" || mode === "bounce" || mode === "castle" || mode === "jump" || mode === "reverse" || mode === "zigzag" || mode === "dodge" || mode === "break" || mode === "split" || mode === "spin" || mode === "line" ? "TAP TO JUMP" : "TAP TO BOUNCE";
     jumpButton.setAttribute("aria-label", mode === "control"
       ? "Rotate next ring"
+      : mode === "climb" ? "Switch rails"
       : mode === "kite" || mode === "color fly" ? "Hold to rise" : mode === "shoot" ? "Fire"
       : mode === "gravity" ? "Reverse gravity" : mode === "turn" ? "Change direction" : "Jump");
     controls.querySelector(".hint").textContent = modeInstructions[mode] ?? (mode === "slime"
@@ -1270,13 +1699,11 @@
         x: castleLeftWall() + (castleRightWall() - castleLeftWall()) * starPositions[floorIndex],
         y: castleFloorY(floorIndex) - player.radius - 24 * gameScale(),
         collected: false,
-        rotation: 0,
         pulse: Math.random() * Math.PI * 2
       }));
     }
     hud.classList.add("visible");
     controls.classList.add("visible");
-    overlay.classList.add("hidden");
     draw();
     requestAnimationFrame(gameFrame);
   }
@@ -1296,6 +1723,12 @@
       }
       return;
     }
+    if (world.mode === "climb") {
+      world.climb.side = 1 - world.climb.side;
+      player.x = width * (world.climb.side === 0 ? 0.22 : 0.78);
+      playSoundEffect("colorSwitch");
+      return;
+    }
     if (world.mode === "zigzag") {
       world.zigzagDirection *= -1;
       playSound(jumpSound, "jump.wav");
@@ -1307,8 +1740,8 @@
     if (world.mode === "jump") {
       if (!player.grounded) return;
       const target = world.jumpPlatforms
-        .find((platform) => platform.y < player.y - 12 * gameScale())
-        ?? world.jumpPlatforms[0];
+        .find((platform) => platform.active && platform.y < player.y - 12 * gameScale())
+        ?? world.jumpPlatforms.find((platform) => platform.active);
       if (!target) return;
       const targetCenter = target.x + target.width / 2;
       const scale = gameScale();
@@ -1319,6 +1752,7 @@
       player.velocity = jumpModeVelocity * scale;
       player.velocityX = (targetCenter - player.x) / landingTime;
       player.grounded = false;
+      player.jumpPlatform = null;
       if (world.spawnPlatform) world.spawnPlatform.active = false;
       playSound(jumpSound, "jump.wav");
       return;
@@ -1428,6 +1862,7 @@
       return;
     }
     if (world.spawnPlatform) world.spawnPlatform.active = false;
+    player.grounded = false;
     player.velocity = world.mode === "bounce"
       ? bounceJumpVelocity * gameScale()
       : jumpVelocity * gameScale();
@@ -1490,7 +1925,46 @@
   }
 
   function drawBackground() {
-    context.fillStyle = "#272727";
+    context.fillStyle = world.mode === "black and white"
+      ? player.color === 0 ? "#FFFFFF" : "#000000"
+      : "#272727";
+    context.fillRect(0, 0, width, height);
+  }
+
+  function drawLineCourse() {
+    context.save();
+    context.beginPath();
+    for (let y = -24; y <= height + 24; y += 6 * gameScale()) {
+      const x = linePathX(y);
+      if (y < 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.strokeStyle = "rgba(255,255,255,.78)";
+    context.lineWidth = 5 * gameScale();
+    context.lineCap = "round";
+    context.setLineDash([2 * gameScale(), 9 * gameScale()]);
+    context.stroke();
+    context.setLineDash([]);
+    drawPinwheel(
+      linePathX(world.line.chaserY),
+      world.line.chaserY,
+      17 * gameScale(),
+      world.line.rotation,
+      ["#FF0080", "#FFE80F", "#32E2F1", "#8C12FB"]
+    );
+    context.restore();
+  }
+
+  function drawCaveVignette() {
+    if (world.mode !== "cave") return;
+    const light = context.createRadialGradient(
+      player.x, player.y, player.radius * 1.5,
+      player.x, player.y, world.caveLightRadius
+    );
+    light.addColorStop(0, "rgba(0,0,0,0)");
+    light.addColorStop(0.58, "rgba(0,0,0,.24)");
+    light.addColorStop(1, "rgba(0,0,0,.96)");
+    context.fillStyle = light;
     context.fillRect(0, 0, width, height);
   }
 
@@ -1504,7 +1978,6 @@
           height * (0.2 + Math.random() * 0.43)
         ),
         collected: false,
-        rotation: 0,
         pulse: Math.random() * Math.PI * 2
       });
       world.kite.nextStarX += width * (0.72 + Math.random() * 0.2);
@@ -1766,7 +2239,7 @@
     context.lineTo(saw.guideEnd, saw.y);
     context.stroke();
     context.restore();
-    drawPinwheel(saw.x, saw.y, saw.radius, saw.rotation, [colors[saw.color], "#FFE80F", "#32E2F1", "#FF0080"]);
+    drawPinwheel(saw.x, saw.y, saw.radius, saw.rotation, [displayColor(saw.color), "#FFE80F", "#32E2F1", "#FF0080"]);
   }
 
   function ensureSlimeCourse() {
@@ -1823,7 +2296,6 @@
         x: width * (side === "left" ? 0.62 : 0.38),
         y: rowY + 126 * gameScale(),
         collected: false,
-        rotation: 0,
         pulse: Math.random() * Math.PI * 2
       });
       world.slimeNextY -= (world.levelMode ? 315 : 255 - difficulty * 24 + Math.random() * 30) * gameScale();
@@ -1963,12 +2435,18 @@
 
   function drawJumpPlatforms() {
     for (const platform of world.jumpPlatforms) {
+      if (!platform.active) continue;
+      context.globalAlpha = platform.stayTimer === null
+        ? 1
+        : Math.min(1, platform.stayTimer / 0.65);
       context.fillStyle = "#FFFFFF";
       context.beginPath();
       context.roundRect(platform.x, platform.y, platform.width, 7 * gameScale(), 4 * gameScale());
       context.fill();
+      context.globalAlpha = 1;
     }
-    const target = world.jumpPlatforms.find((platform) => platform.y < player.y - 12 * gameScale()) ?? world.jumpPlatforms[0];
+    const target = world.jumpPlatforms.find((platform) => platform.active && platform.y < player.y - 12 * gameScale())
+      ?? world.jumpPlatforms.find((platform) => platform.active);
     if (!target) return;
     const targetX = target.x + target.width / 2;
     const targetY = target.y - player.radius;
@@ -2049,16 +2527,83 @@
       world.jumpPlatforms.push({
         x: nextX - platformWidth / 2,
         width: platformWidth,
-        y: nextY
+        y: nextY,
+        stayTimer: null,
+        active: true
       });
     }
     world.jumpHazards = [];
   }
 
+  function ensureClimbCourse() {
+    const spacing = Math.max(130 * gameScale(), height * 0.22);
+    while (world.climb.nextY > -height * 0.72) {
+      const safeSide = Math.random() < 0.5 ? 0 : 1;
+      const otherColor = chooseDifferentColor(player.color);
+      world.climb.obstacles.push({
+        y: world.climb.nextY,
+        leftColor: safeSide === 0 ? player.color : otherColor,
+        rightColor: safeSide === 1 ? player.color : otherColor
+      });
+      world.climb.nextY -= spacing;
+    }
+  }
+
+  function updateClimbCourse(delta) {
+    const travel = 100 * gameScale() * delta;
+    world.climb.distance += travel;
+    world.climb.nextY += travel;
+    for (const obstacle of world.climb.obstacles) {
+      const previousY = obstacle.y;
+      obstacle.y += travel;
+      if (previousY < player.y && obstacle.y >= player.y) {
+        const color = world.climb.side === 0 ? obstacle.leftColor : obstacle.rightColor;
+        if (color !== player.color) {
+          showGameOver();
+          return false;
+        }
+      }
+    }
+    for (const star of world.stars) star.y += travel;
+    for (const pickup of world.pickups) pickup.y += travel;
+    world.climb.obstacles = world.climb.obstacles.filter((obstacle) => obstacle.y < height + 40);
+    ensureClimbCourse();
+    if (world.levelMode && world.climb.distance >= height * 4.5) {
+      showLevelComplete();
+      return false;
+    }
+    return true;
+  }
+
+  function drawClimbArena() {
+    const rails = [width * 0.22, width * 0.78];
+    context.save();
+    context.lineWidth = 8 * gameScale();
+    context.lineCap = "round";
+    for (let side = 0; side < rails.length; side += 1) {
+      const x = rails[side];
+      context.beginPath();
+      context.strokeStyle = "rgba(255,255,255,.14)";
+      context.moveTo(x, 0);
+      context.lineTo(x, height);
+      context.stroke();
+      for (const obstacle of world.climb.obstacles) {
+        const color = side === 0 ? obstacle.leftColor : obstacle.rightColor;
+        context.beginPath();
+        context.strokeStyle = displayColor(color);
+        context.lineWidth = 12 * gameScale();
+        context.moveTo(x, obstacle.y - 24 * gameScale());
+        context.lineTo(x, obstacle.y + 24 * gameScale());
+        context.stroke();
+      }
+    }
+    context.restore();
+  }
+
   function jumpXAt(y) {
     const route = world.spawnPlatform?.active
-      ? [{ x: world.spawnPlatform.x - world.spawnPlatform.width / 2, width: world.spawnPlatform.width, y: world.spawnPlatform.y }, ...world.jumpPlatforms]
-      : world.jumpPlatforms;
+      ? [{ x: world.spawnPlatform.x - world.spawnPlatform.width / 2, width: world.spawnPlatform.width, y: world.spawnPlatform.y }, ...world.jumpPlatforms.filter((platform) => platform.active)]
+      : world.jumpPlatforms.filter((platform) => platform.active);
     if (route.length === 0) return width / 2;
     for (let index = 1; index < route.length; index += 1) {
       const lower = route[index - 1];
@@ -2134,7 +2679,6 @@
         x: obstacleX + obstacleWidth / 2,
         y: world.hopGroundY - (type === "platform" ? 122 : 72 + Math.random() * 22) * gameScale(),
         collected: false,
-        rotation: 0,
         pulse: Math.random() * Math.PI * 2
       });
       const spacing = world.levelMode
@@ -2185,7 +2729,6 @@
         x: width / 2,
         y: world.bounceNextHazardY - 190 * gameScale(),
         collected: false,
-        rotation: 0,
         pulse: world.bounceHazardIndex * 1.7
       });
       world.bounceHazardIndex += 1;
@@ -2235,11 +2778,56 @@
   }
 
   function twinSpinnerRadius(ring) {
-    return ring.radius * 0.32;
+    return ring.radius * (ring.targetColor === undefined ? 0.46 : 0.7);
   }
 
   function twinSpinnerOffset(ring) {
-    return twinSpinnerRadius(ring) + player.radius + ring.thickness / 2 + 2 * gameScale();
+    return twinSpinnerRadius(ring) + ring.thickness / 2;
+  }
+
+  function twinSpinnerRotation(ring, side) {
+    return ring.targetColor === undefined ? -side * ring.angle : ring.angle;
+  }
+
+  function crossSpinnerLength() {
+    return Math.min(width * 0.135, 79.5 * gameScale());
+  }
+
+  function crossSpinnerOffset() {
+    return width * 0.15;
+  }
+
+  function crossSpinnerSurfaceAt(
+    ring,
+    centerX,
+    x,
+    y,
+    colorSequence,
+    rotation = ring.angle,
+    centerColor = ring.targetColor ?? colorSequence[0]
+  ) {
+    const centerReach = ring.thickness / 2 + player.radius;
+    if (Math.abs(x - centerX) <= centerReach && Math.abs(y - ring.y) <= centerReach) {
+      return { distance: 0, color: centerColor };
+    }
+    const length = crossSpinnerLength();
+    let nearest = { distance: Infinity, color: colorSequence[0] };
+    for (let arm = 0; arm < 4; arm += 1) {
+      const angle = rotation - Math.PI / 4 + arm * Math.PI / 2;
+      const start = {
+        x: centerX,
+        y: ring.y
+      };
+      const end = {
+        x: centerX + Math.cos(angle) * length,
+        y: ring.y + Math.sin(angle) * length
+      };
+      const point = nearestPointOnSegment(x, y, start, end);
+      if (point.distance < nearest.distance) {
+        nearest = { distance: point.distance, color: colorSequence[arm] };
+      }
+    }
+    return nearest;
   }
 
   function mirroredTwinColors(sequence) {
@@ -2253,7 +2841,7 @@
     context.lineCap = "butt";
     for (let i = 0; i < colorSequence.length; i += 1) {
       context.beginPath();
-      context.strokeStyle = colors[colorSequence[i]];
+      context.strokeStyle = displayColor(colorSequence[i]);
       context.arc(
         x,
         y,
@@ -2282,7 +2870,7 @@
     while (x < right) {
       const nextX = Math.min(right, boundary);
       context.beginPath();
-      context.strokeStyle = colors[lineColorAt(ring, segment)];
+      context.strokeStyle = displayColor(lineColorAt(ring, segment));
       context.moveTo(x - overlap, ring.y);
       context.lineTo(nextX + overlap, ring.y);
       context.stroke();
@@ -2293,29 +2881,67 @@
     context.restore();
   }
 
+  function waveGateBars(ring, index) {
+    const centerY = ring.y + (index - (waveGatePairCount - 1) / 2) * ring.gateRowSpacing;
+    const phase = world.elapsed * ring.gateSpeed + ring.gatePhase + index * ring.gatePhaseStep;
+    const gap = ring.gateMinGap + (ring.gateMaxGap - ring.gateMinGap) * (0.5 + 0.5 * Math.sin(phase));
+    const halfGap = gap / 2;
+    return [
+      { x: ring.x - halfGap - ring.gateBarWidth / 2, y: centerY, color: ring.colors[index] },
+      { x: ring.x + halfGap + ring.gateBarWidth / 2, y: centerY, color: ring.colors[index] }
+    ];
+  }
+
+  function drawWaveGates(ring) {
+    context.save();
+    context.lineWidth = ring.gateBarWidth;
+    context.lineCap = "round";
+    for (let pair = 0; pair < waveGatePairCount; pair += 1) {
+      for (const bar of waveGateBars(ring, pair)) {
+        context.beginPath();
+        context.strokeStyle = displayColor(bar.color);
+        context.moveTo(bar.x, bar.y - ring.gateBarHeight / 2 + ring.gateBarWidth / 2);
+        context.lineTo(bar.x, bar.y + ring.gateBarHeight / 2 - ring.gateBarWidth / 2);
+        context.stroke();
+      }
+    }
+    context.restore();
+  }
+
   function drawRing(ring) {
     if (ring.broken) return;
     if (ring.pattern === "pinwheel") {
-      if (ring.pathRowLead) {
-        context.save();
-        context.setLineDash([2 * gameScale(), 6 * gameScale()]);
-        context.strokeStyle = "rgba(255,255,255,.48)";
-        context.lineWidth = 1.5 * gameScale();
-        context.beginPath();
-        context.moveTo(ring.pathMinX, ring.y);
-        context.lineTo(ring.pathMaxX, ring.y);
-        context.stroke();
-        context.restore();
-      }
-      drawPinwheel(ring.x, ring.y, ring.radius, ring.angle, ring.colors.map((color) => colors[color]));
+      drawPinwheel(ring.x, ring.y, ring.radius, ring.angle, ring.colors.map(displayColor));
+      return;
+    }
+    if (ring.pattern === "waveGates") {
+      drawWaveGates(ring);
       return;
     }
     if (ring.pattern === "twin") {
       const pairRadius = twinSpinnerRadius(ring);
       const pairOffset = twinSpinnerOffset(ring);
-      const thickness = ring.thickness * 0.72;
-      drawSegmentedCircle(ring.x - pairOffset, ring.y, pairRadius, ring, ring.angle, thickness);
-      drawSegmentedCircle(ring.x + pairOffset, ring.y, pairRadius, ring, -ring.angle, thickness, ring.twinColors);
+      const thickness = ring.thickness;
+      drawSegmentedCircle(ring.x - pairOffset, ring.y, pairRadius, ring, twinSpinnerRotation(ring, -1), thickness);
+      drawSegmentedCircle(ring.x + pairOffset, ring.y, pairRadius, ring, twinSpinnerRotation(ring, 1), thickness, ring.twinColors);
+      return;
+    }
+    if (ring.pattern === "double") {
+      drawSegmentedCircle(ring.x, ring.y, ring.radius, ring, ring.angle, ring.thickness);
+      drawSegmentedCircle(ring.x, ring.y, ring.radius * 0.82, ring, -ring.angle + Math.PI / 4, ring.thickness, ring.innerColors);
+      return;
+    }
+    if (ring.pattern === "cross") {
+      const pairOffset = crossSpinnerOffset();
+      const length = crossSpinnerLength();
+      drawCrossSpinner(
+        ring.x - pairOffset, ring.y, length, ring.angle, ring.colors, ring.thickness,
+        ring.targetColor ?? ring.colors[0]
+      );
+      drawCrossSpinner(
+        ring.x + pairOffset, ring.y, length, ring.angle, ring.twinColors, ring.thickness,
+        ring.targetColor ?? ring.twinColors[0]
+      );
       return;
     }
     if (ring.pattern === "line") {
@@ -2329,7 +2955,7 @@
     if (ring.shape === "circle") {
       for (let i = 0; i < ring.sides; i += 1) {
         context.beginPath();
-        context.strokeStyle = colors[ring.colors[i]];
+        context.strokeStyle = displayColor(ring.colors[i]);
         context.arc(
           ring.x,
           ring.y,
@@ -2366,7 +2992,7 @@
         const dx = (end.x - start.x) / sideLength;
         const dy = (end.y - start.y) / sideLength;
         context.beginPath();
-        context.strokeStyle = colors[ring.colors[i]];
+        context.strokeStyle = displayColor(ring.colors[i]);
         context.moveTo(start.x - dx * overlap, start.y - dy * overlap);
         context.lineTo(end.x + dx * overlap, end.y + dy * overlap);
         context.stroke();
@@ -2381,32 +3007,40 @@
         const secondControl = pointAlong(corner, bevelEnd, 0.5);
         const bevelMidpoint = pointAlong(firstControl, secondControl, 0.5);
         context.beginPath();
-        context.strokeStyle = colors[ring.colors[i]];
+        context.strokeStyle = displayColor(ring.colors[i]);
         context.moveTo(bevelStart.x, bevelStart.y);
         context.quadraticCurveTo(firstControl.x, firstControl.y, bevelMidpoint.x, bevelMidpoint.y);
         context.stroke();
 
         context.beginPath();
-        context.strokeStyle = colors[ring.colors[endIndex]];
+        context.strokeStyle = displayColor(ring.colors[endIndex]);
         context.moveTo(bevelMidpoint.x, bevelMidpoint.y);
         context.quadraticCurveTo(secondControl.x, secondControl.y, bevelEnd.x, bevelEnd.y);
         context.stroke();
       }
     }
-    if (ring.pattern === "wheel") {
-      context.save();
-      context.lineWidth = 3 * gameScale();
-      context.lineCap = "round";
-      for (let i = 0; i < ring.sides; i += 1) {
-        const angle = ring.angle + i * segmentAngle;
-        context.beginPath();
-        context.strokeStyle = colors[ring.colors[i]];
-        context.moveTo(ring.x + Math.cos(angle) * ring.radius * 0.28, ring.y + Math.sin(angle) * ring.radius * 0.28);
-        context.lineTo(ring.x + Math.cos(angle) * ring.radius * 0.78, ring.y + Math.sin(angle) * ring.radius * 0.78);
-        context.stroke();
-      }
-      context.restore();
+    context.restore();
+  }
+
+  function drawCrossSpinner(x, y, length, rotation, colorSequence, thickness, centerColor = colorSequence[0]) {
+    context.save();
+    context.translate(x, y);
+    context.rotate(rotation);
+    context.lineWidth = thickness;
+    context.lineCap = "round";
+    for (let arm = 0; arm < 4; arm += 1) {
+      const angle = -Math.PI / 4 + arm * Math.PI / 2;
+      context.beginPath();
+      context.strokeStyle = displayColor(colorSequence[arm]);
+      context.moveTo(0, 0);
+      context.lineTo(Math.cos(angle) * length, Math.sin(angle) * length);
+      context.stroke();
     }
+    context.save();
+    context.rotate(-Math.PI / 4);
+    context.fillStyle = displayColor(centerColor);
+    context.fillRect(-thickness / 2, -thickness / 2, thickness, thickness);
+    context.restore();
     context.restore();
   }
 
@@ -2414,30 +3048,35 @@
     context.save();
     context.translate(x, y);
     context.rotate(rotation);
-    for (let blade = 0; blade < 4; blade += 1) {
-      const angle = -Math.PI * 3 / 4 + blade * Math.PI / 2;
-      const tipRadius = radius * 0.4;
-      const edgeRadius = radius;
-      const cornerRadius = radius * Math.SQRT2;
+    const extent = radius * Math.SQRT2;
+    const diagonal = extent * 0.4142;
+    const shortDiagonal = extent * 0.1716;
+    const blades = [
+      [[-extent, -extent], [0, -extent], [-diagonal, -shortDiagonal], [-shortDiagonal, -diagonal], [-extent, 0]],
+      [[extent, -extent], [extent, 0], [shortDiagonal, -diagonal], [diagonal, -shortDiagonal], [0, -extent]],
+      [[extent, extent], [0, extent], [diagonal, shortDiagonal], [shortDiagonal, diagonal], [extent, 0]],
+      [[-extent, extent], [-extent, 0], [-shortDiagonal, diagonal], [-diagonal, shortDiagonal], [0, extent]]
+    ];
+    for (let blade = 0; blade < blades.length; blade += 1) {
       context.fillStyle = colorSequence[blade % colorSequence.length];
       context.beginPath();
-      context.moveTo(Math.cos(angle) * tipRadius, Math.sin(angle) * tipRadius);
-      context.lineTo(Math.cos(angle - Math.PI / 4) * edgeRadius, Math.sin(angle - Math.PI / 4) * edgeRadius);
-      context.lineTo(Math.cos(angle) * cornerRadius, Math.sin(angle) * cornerRadius);
-      context.lineTo(Math.cos(angle + Math.PI / 4) * edgeRadius, Math.sin(angle + Math.PI / 4) * edgeRadius);
+      blades[blade].forEach(([pointX, pointY], index) => {
+        if (index === 0) context.moveTo(pointX, pointY);
+        else context.lineTo(pointX, pointY);
+      });
       context.closePath();
       context.fill();
     }
     context.fillStyle = "#272727";
     context.beginPath();
-    for (let point = 0; point < 8; point += 1) {
-      const angle = -Math.PI / 8 + point * Math.PI / 4;
-      const hubRadius = radius * (point % 2 === 0 ? 0.44 : 0.36);
-      const hubX = Math.cos(angle) * hubRadius;
-      const hubY = Math.sin(angle) * hubRadius;
-      if (point === 0) context.moveTo(hubX, hubY);
-      else context.lineTo(hubX, hubY);
-    }
+    context.moveTo(-diagonal, -shortDiagonal);
+    context.lineTo(-shortDiagonal, -diagonal);
+    context.lineTo(shortDiagonal, -diagonal);
+    context.lineTo(diagonal, -shortDiagonal);
+    context.lineTo(diagonal, shortDiagonal);
+    context.lineTo(shortDiagonal, diagonal);
+    context.lineTo(-shortDiagonal, diagonal);
+    context.lineTo(-diagonal, shortDiagonal);
     context.closePath();
     context.fill();
     context.restore();
@@ -2454,7 +3093,6 @@
     if (star.collected) return;
     context.save();
     context.translate(star.x, star.y);
-    context.rotate(star.rotation);
     const pulse = 1 + Math.sin(star.pulse) * 0.1;
     context.scale(pulse, pulse);
     context.fillStyle = "#FFFFFF";
@@ -2462,10 +3100,10 @@
     const points = [];
     for (let i = 0; i < 10; i += 1) {
       const angle = -Math.PI / 2 + i * Math.PI / 5;
-      const radius = (i % 2 === 0 ? baseStarRadius : 8) * gameScale();
+      const radius = baseStarRadius * (i % 2 === 0 ? 1 : 0.46) * gameScale();
       points.push({ x: Math.cos(angle) * radius, y: Math.sin(angle) * radius });
     }
-    const cornerRoundness = 0.4;
+    const cornerRoundness = 0.3;
     for (let i = 0; i < points.length; i += 1) {
       const previous = points[(i + points.length - 1) % points.length];
       const point = points[i];
@@ -2504,16 +3142,17 @@
   function drawPickup(pickup) {
     if (pickup.collected) return;
     const radius = pickupRadius();
-    for (let i = 0; i < colors.length; i += 1) {
+    const quadrantColors = [2, 3, 0, 1];
+    for (let i = 0; i < quadrantColors.length; i += 1) {
       const start = -Math.PI / 2 + i * Math.PI / 2;
       context.beginPath();
       context.moveTo(pickup.x, pickup.y);
-      context.arc(pickup.x, pickup.y, radius, start, start + Math.PI / 2);
+      context.arc(pickup.x, pickup.y, radius, start - 0.015, start + Math.PI / 2 + 0.015);
       context.closePath();
-      context.fillStyle = colors[i];
+      context.fillStyle = displayColor(quadrantColors[i]);
       context.fill();
     }
-    context.lineWidth = 1;
+    context.lineWidth = Math.max(1.2, 2 * gameScale());
     context.strokeStyle = "#272727";
     context.beginPath();
     context.arc(pickup.x, pickup.y, radius, 0, Math.PI * 2);
@@ -2532,7 +3171,7 @@
 
   function drawProjectiles() {
     for (const projectile of world.projectiles) {
-      context.fillStyle = colors[projectile.color];
+      context.fillStyle = displayColor(projectile.color);
       context.beginPath();
       context.arc(projectile.x, projectile.y, projectile.radius, 0, Math.PI * 2);
       context.fill();
@@ -2549,7 +3188,7 @@
       context.globalAlpha = 0.85;
       context.fillStyle = "rgba(255,255,255,.2)";
       context.fillRect(startX, y, barWidth, 3 * scale);
-      context.fillStyle = colors[racer.color];
+      context.fillStyle = displayColor(racer.color);
       context.fillRect(startX, y, barWidth * racer.progress, 3 * scale);
       drawBallSprite(startX + barWidth * racer.progress, y + 1.5 * scale, racer.color, 4 * scale, 0);
     });
@@ -2557,11 +3196,15 @@
   }
 
   function drawBallSprite(x, y, color, radius, rotation) {
-    context.fillStyle = colors[color];
+    context.fillStyle = displayColor(color);
     context.beginPath();
     context.arc(x, y, radius, 0, Math.PI * 2);
     context.fill();
-    if (runnerModes.has(world.mode)) {
+    if (world.mode === "black and white") {
+      context.lineWidth = Math.max(1.2, radius * 0.16);
+      context.strokeStyle = color % 2 === 0 ? "#111111" : "#FFFFFF";
+      context.stroke();
+    } else if (runnerModes.has(world.mode)) {
       context.save();
       context.translate(x, y);
       context.rotate(rotation);
@@ -2610,34 +3253,51 @@
 
   function ringSurfaceAt(ring, x, y) {
     if (ring.pattern === "line") return { distance: y - ring.y, color: lineSectionAt(ring, x) };
+    if (ring.pattern === "waveGates") {
+      const nearest = { distance: Infinity, color: ring.colors[0] };
+      for (let pair = 0; pair < waveGatePairCount; pair += 1) {
+        for (const bar of waveGateBars(ring, pair)) {
+          const point = nearestPointOnSegment(
+            x,
+            y,
+            { x: bar.x, y: bar.y - ring.gateBarHeight / 2 + ring.gateBarWidth / 2 },
+            { x: bar.x, y: bar.y + ring.gateBarHeight / 2 - ring.gateBarWidth / 2 }
+          );
+          if (point.distance < nearest.distance) {
+            nearest.distance = point.distance;
+            nearest.color = bar.color;
+          }
+        }
+      }
+      return nearest;
+    }
     if (ring.pattern === "twin") {
       const pairRadius = twinSpinnerRadius(ring);
       const pairOffset = twinSpinnerOffset(ring);
-      const left = circularSurfaceAt(ring, ring.x - pairOffset, ring.y, pairRadius, ring.angle, x, y);
-      const right = circularSurfaceAt(ring, ring.x + pairOffset, ring.y, pairRadius, -ring.angle, x, y, ring.twinColors);
+      const left = circularSurfaceAt(ring, ring.x - pairOffset, ring.y, pairRadius, twinSpinnerRotation(ring, -1), x, y);
+      const right = circularSurfaceAt(ring, ring.x + pairOffset, ring.y, pairRadius, twinSpinnerRotation(ring, 1), x, y, ring.twinColors);
       return Math.abs(left.distance) < Math.abs(right.distance) ? left : right;
     }
-
-    let surface = baseRingSurfaceAt(ring, x, y);
-    if (ring.pattern === "wheel") {
-      const segmentAngle = Math.PI * 2 / ring.sides;
-      for (let i = 0; i < ring.sides; i += 1) {
-        const angle = ring.angle + i * segmentAngle;
-        const start = {
-          x: ring.x + Math.cos(angle) * ring.radius * 0.28,
-          y: ring.y + Math.sin(angle) * ring.radius * 0.28
-        };
-        const end = {
-          x: ring.x + Math.cos(angle) * ring.radius * 0.78,
-          y: ring.y + Math.sin(angle) * ring.radius * 0.78
-        };
-        const spoke = nearestPointOnSegment(x, y, start, end);
-        if (spoke.distance < Math.abs(surface.distance)) {
-          surface = { distance: spoke.distance, color: ring.colors[i] };
-        }
-      }
+    if (ring.pattern === "double") {
+      return doubleRingSurfacesAt(ring, x, y).reduce((nearest, surface) => (
+        Math.abs(surface.distance) < Math.abs(nearest.distance) ? surface : nearest
+      ));
     }
-    return surface;
+    if (ring.pattern === "cross") {
+      const pairOffset = crossSpinnerOffset();
+      const left = crossSpinnerSurfaceAt(ring, ring.x - pairOffset, x, y, ring.colors);
+      const right = crossSpinnerSurfaceAt(ring, ring.x + pairOffset, x, y, ring.twinColors);
+      return left.distance < right.distance ? left : right;
+    }
+
+    return baseRingSurfaceAt(ring, x, y);
+  }
+
+  function doubleRingSurfacesAt(ring, x, y) {
+    return [
+      circularSurfaceAt(ring, ring.x, ring.y, ring.radius, ring.angle, x, y),
+      circularSurfaceAt(ring, ring.x, ring.y, ring.radius * 0.82, -ring.angle + Math.PI / 4, x, y, ring.innerColors)
+    ];
   }
 
   function baseRingSurfaceAt(ring, x, y) {
@@ -2755,21 +3415,39 @@
         continue;
       }
       const clearance = player.radius + ring.thickness / 2;
+      if (ring.pattern === "double") {
+        const previousSurfaces = doubleRingSurfacesAt(ring, previousX, previousY);
+        const currentSurfaces = doubleRingSurfacesAt(ring, player.x, player.y);
+        for (let surface = 0; surface < currentSurfaces.length; surface += 1) {
+          const previous = previousSurfaces[surface];
+          const current = currentSurfaces[surface];
+          const crossedEdge = previous.distance * current.distance <= 0;
+          const touchingEdge = Math.abs(current.distance) <= clearance;
+          if ((crossedEdge || touchingEdge) && !obstacleColorMatchesBall(current.color, player.color)) {
+            showGameOver();
+            return false;
+          }
+        }
+        continue;
+      }
       const pairRadius = twinSpinnerRadius(ring);
       const pairOffset = twinSpinnerOffset(ring);
       const sides = ring.pattern === "twin" ? [-1, 1] : [0];
       for (const side of sides) {
         const previous = side === 0
           ? ringSurfaceAt(ring, previousX, previousY)
-          : circularSurfaceAt(ring, ring.x + side * pairOffset, ring.y, pairRadius, -side * ring.angle, previousX, previousY, side === -1 ? ring.colors : ring.twinColors);
+          : circularSurfaceAt(ring, ring.x + side * pairOffset, ring.y, pairRadius, twinSpinnerRotation(ring, side), previousX, previousY, side === -1 ? ring.colors : ring.twinColors);
         const current = side === 0
           ? ringSurfaceAt(ring, player.x, player.y)
-          : circularSurfaceAt(ring, ring.x + side * pairOffset, ring.y, pairRadius, -side * ring.angle, player.x, player.y, side === -1 ? ring.colors : ring.twinColors);
-        const crossedEdge = previous.distance * current.distance <= 0;
+          : circularSurfaceAt(ring, ring.x + side * pairOffset, ring.y, pairRadius, twinSpinnerRotation(ring, side), player.x, player.y, side === -1 ? ring.colors : ring.twinColors);
+        const crossedEdge = ring.pattern === "cross"
+          ? Math.min(previous.distance, current.distance) <= clearance
+          : previous.distance * current.distance <= 0;
         const touchingEdge = Math.abs(current.distance) <= clearance;
         if (!crossedEdge && !touchingEdge) continue;
 
-        if (current.color !== player.color) {
+        const contact = ring.pattern === "cross" && previous.distance < current.distance ? previous : current;
+        if (!obstacleColorMatchesBall(contact.color, player.color)) {
           showGameOver();
           return false;
         }
@@ -2812,11 +3490,15 @@
       if (pickup.collected) continue;
       if (Math.hypot(player.x - pickup.x, player.y - pickup.y) < player.radius + pickupRadius()) {
         pickup.collected = true;
-        const validColors = pickup.allowedColors ?? colors.map((_, index) => index);
-        const alternatives = validColors.filter((color) => color !== player.color);
-        player.color = alternatives.length
-          ? alternatives[Math.floor(Math.random() * alternatives.length)]
-          : validColors[Math.floor(Math.random() * validColors.length)];
+        if (pickup.nextColor !== undefined) {
+          player.color = pickup.nextColor;
+        } else {
+          const validColors = pickup.allowedColors ?? colors.map((_, index) => index);
+          const alternatives = validColors.filter((color) => color !== player.color);
+          player.color = alternatives.length
+            ? alternatives[Math.floor(Math.random() * alternatives.length)]
+            : validColors[Math.floor(Math.random() * validColors.length)];
+        }
         pickup.color = player.color;
         playSoundEffect("colorSwitch");
       }
@@ -2825,7 +3507,7 @@
 
   function keepWorldInView() {
     if (world.mode === "break") return;
-    const followLine = height / 2;
+    const followLine = world.mode === "classic" ? height * 0.62 : height / 2;
     if (world.mode === "reverse") {
       if (player.y <= followLine) return;
       const shift = player.y - followLine;
@@ -2833,6 +3515,10 @@
       for (const item of [...world.rings, ...world.stars, ...world.scorePopups, ...world.pickups, ...world.trail]) {
         item.y -= shift;
       }
+      for (const ring of world.rings) {
+        if (ring.verticalAmplitude > 0) ring.baseY -= shift;
+      }
+      if (world.mode === "line") world.line.chaserY -= shift;
       if (world.finishLine?.orientation === "horizontal") world.finishLine.y -= shift;
       if (world.spawnPlatform?.active) world.spawnPlatform.y -= shift;
       return;
@@ -2841,6 +3527,10 @@
     const shift = followLine - player.y;
     player.y = followLine;
     for (const item of [...world.rings, ...world.stars, ...world.scorePopups, ...world.pickups, ...world.trail]) item.y += shift;
+    for (const ring of world.rings) {
+      if (ring.verticalAmplitude > 0) ring.baseY += shift;
+    }
+    if (world.mode === "line") world.line.chaserY += shift;
     if (world.finishLine?.orientation === "horizontal") world.finishLine.y += shift;
     if (runnerModes.has(world.mode)) {
       world.hopGroundY += shift;
@@ -2885,7 +3575,7 @@
 
   function drawSpawnPlatform() {
     const platform = world.spawnPlatform;
-    if (!platform?.active) return;
+    if (!platform?.active || world.mode === "classic") return;
     context.fillStyle = "#FFFFFF";
     context.beginPath();
     context.roundRect(
@@ -2970,6 +3660,14 @@
   // Shared game loop and per-mode updates.
   function update(delta) {
     world.elapsed += delta;
+    if (world.mode === "cave") {
+      const progress = Math.min(0.28, world.elapsed / 150);
+      const pulse = Math.sin(world.elapsed * 0.8) * 0.035;
+      world.caveLightRadius = Math.max(
+        player.radius * 7,
+        Math.min(width, height) * (0.62 - progress + pulse)
+      );
+    }
     if (world.mode === "color swap") {
       if (world.colorSwapWarning > 0) {
         world.colorSwapWarning = Math.max(0, world.colorSwapWarning - delta);
@@ -3012,6 +3710,8 @@
         }
         player.x = Math.max(player.radius, Math.min(width - player.radius, player.x));
       }
+    } else if (world.mode === "climb") {
+      if (!updateClimbCourse(delta)) return false;
     } else if (world.mode === "break") {
       world.breakContactCooldown = Math.max(0, world.breakContactCooldown - delta);
       world.breakTrack.rotation += world.breakTrack.spin * delta;
@@ -3234,14 +3934,37 @@
         return false;
       }
     }
+    if (world.mode === "line") {
+      world.line.chaserY -= world.line.chaserSpeed * gameScale() * delta;
+      world.line.rotation += delta * 4.6;
+      if (world.line.chaserY <= player.y + player.radius * 2.5) {
+        showGameOver();
+        return false;
+      }
+    }
+    if (world.mode === "jump") {
+      for (const platform of world.jumpPlatforms) {
+        if (platform.stayTimer === null) continue;
+        platform.stayTimer = Math.max(0, platform.stayTimer - delta);
+        if (platform.stayTimer === 0) {
+          platform.active = false;
+          if (player.jumpPlatform === platform) {
+            player.jumpPlatform = null;
+            player.grounded = false;
+          }
+        }
+      }
+    }
     const hangingOnBounceWall = world.mode === "bounce"
       && player.wallSide !== null
       && player.wallHangRemaining > 0;
     if (!runnerModes.has(world.mode) && world.mode !== "slime" && world.mode !== "castle"
       && world.mode !== "kite" && world.mode !== "control" && world.mode !== "slide" && world.mode !== "zigzag"
       && world.mode !== "color fly" && world.mode !== "shoot" && world.mode !== "turn"
+      && world.mode !== "climb"
       && !(world.mode === "break" && player.grounded)
       && !hangingOnBounceWall && !(world.mode === "bounce" && player.wallSide !== null)
+      && !(world.mode === "classic" && player.grounded)
       && !(world.mode === "jump" && player.grounded)) {
       const currentGravity = world.mode === "gravity" ? gravity * world.gravityDirection
         : world.mode === "dodge" ? 1500
@@ -3250,6 +3973,7 @@
       player.y += player.velocity * delta;
       if (world.mode === "jump" && !player.grounded) player.x += player.velocityX * delta;
     }
+    if (world.mode === "line") player.x = linePathX(player.y);
     if (world.mode === "break") {
       player.x = world.breakTrack.x;
     }
@@ -3271,8 +3995,8 @@
       }
       if (player.velocity >= 0) {
         const platforms = world.spawnPlatform?.active
-          ? [world.spawnPlatform, ...world.jumpPlatforms]
-          : world.jumpPlatforms;
+          ? [world.spawnPlatform, ...world.jumpPlatforms.filter((platform) => platform.active)]
+          : world.jumpPlatforms.filter((platform) => platform.active);
         for (const platform of platforms) {
           const overlapsX = player.x + player.radius > platform.x
             && player.x - player.radius < platform.x + platform.width;
@@ -3283,6 +4007,8 @@
             player.velocity = 0;
             player.velocityX = 0;
             player.grounded = true;
+            platform.stayTimer = platform.stayTimer ?? 0.65;
+            player.jumpPlatform = platform;
             break;
           }
         }
@@ -3326,6 +4052,7 @@
       && Math.abs(player.x - platform.x) <= platform.width / 2 + player.radius) {
       player.y = platform.y - player.radius;
       player.velocity = 0;
+      if (world.mode === "classic") player.grounded = true;
     }
     for (const ring of world.rings) {
       if (ring.pattern === "pinwheel") {
@@ -3339,13 +4066,27 @@
           ring.pathDirection = 1;
         }
       }
+      if (ring.verticalAmplitude > 0) {
+        ring.y = ring.baseY + Math.sin(world.elapsed * ring.verticalSpeed + ring.motionPhase) * ring.verticalAmplitude;
+      }
+      if (ring.horizontalAmplitude > 0) {
+        ring.x = ring.baseX + Math.sin(world.elapsed * 0.62 + ring.motionPhase) * ring.horizontalAmplitude;
+      }
+      if (ring.radiusPulse > 0) {
+        ring.radius = ring.baseRadius
+          * (1 + Math.sin(world.elapsed * ring.radiusPulseSpeed + ring.motionPhase) * ring.radiusPulse);
+      }
+      if (ring.angleWobble > 0) {
+        ring.angle = ring.baseAngle
+          + Math.sin(world.elapsed * ring.angleWobbleSpeed + ring.motionPhase) * ring.angleWobble;
+      }
+      if (world.mode === "line") ring.x = linePathX(ring.y);
       ring.angle += ring.spin * delta;
     }
     if (world.mode === "shoot") {
       updateProjectiles(delta);
     }
     for (const star of world.stars) {
-      star.rotation += delta * 0.45;
       star.pulse += delta * 3;
     }
     world.trail = world.trail.filter((echo) => {
@@ -3362,7 +4103,7 @@
     updateCollectibles();
     if (checkLevelCompletion()) return false;
     if (world.mode === "jump") {
-      world.jumpPlatforms = world.jumpPlatforms.filter((platform) => platform.y < height + 40);
+      world.jumpPlatforms = world.jumpPlatforms.filter((platform) => platform.active && platform.y < height + 40);
       ensureJumpCourse();
     }
 
@@ -3458,6 +4199,8 @@
     if (world.mode === "bounce") drawBounceArena();
     if (world.mode === "slime") drawSlimeArena();
     if (world.mode === "kite" || world.mode === "color fly") drawKiteArena();
+    if (world.mode === "climb") drawClimbArena();
+    if (world.mode === "line") drawLineCourse();
     drawModeWalls();
     drawFinishLine();
     drawSpawnPlatform();
@@ -3481,6 +4224,7 @@
     drawPlayer();
     world.scorePopups.forEach(drawScorePopup);
     context.restore();
+    drawCaveVignette();
     drawColorSwapWarning();
   }
 
@@ -3490,6 +4234,12 @@
     world.lastTime = time;
     if (!update(delta)) {
       draw();
+      return;
+    }
+    if (world.mode === "climb") {
+      world.climb.side = 1 - world.climb.side;
+      player.x = width * (world.climb.side === 0 ? 0.22 : 0.78);
+      playSoundEffect("colorSwitch");
       return;
     }
     draw();
